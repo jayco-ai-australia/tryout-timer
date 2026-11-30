@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation'
 import Nav from '@/components/Nav'
 import AdminClient, { type AdminUser } from './AdminClient'
 import { canAccessAdminArea } from '@/lib/permissions'
+import { isPendingMetadata } from '@/lib/sso-gate'
 import type { Profile, OperationTimeWithRelations, OperatorChangeRequest, UserRole } from '@/lib/types'
 
 export default async function AdminPage() {
@@ -48,7 +49,9 @@ export default async function AdminPage() {
     const auth = authById.get(p.id)
     const bannedUntil = (auth as { banned_until?: string | null } | undefined)?.banned_until ?? null
     const line = p.production_line_id ? lineById.get(p.production_line_id) ?? null : null
-    return { ...p, production_lines: line, email: auth?.email ?? null, blocked: !!bannedUntil && new Date(bannedUntil).getTime() > now }
+    // pending: signed in through login.jayco.ai, no role given yet (see lib/sso-gate ACCESS_KEY). Their
+    // profile row says 'user' (the column default), which the list must not show as a real role.
+    return { ...p, production_lines: line, email: auth?.email ?? null, blocked: !!bannedUntil && new Date(bannedUntil).getTime() > now, pending: isPendingMetadata(auth?.app_metadata) }
   })
 
   return (

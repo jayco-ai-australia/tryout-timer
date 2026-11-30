@@ -2,13 +2,15 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/service'
 import { canAccessAdminArea } from '@/lib/permissions'
-import { MIN_PASSWORD_LENGTH } from '@/lib/newUser'
+import { ACCESS_KEY, readSsoHeader } from '@/lib/sso-gate'
 import type { UserRole } from '@/lib/types'
 
 /**
- * POST /admin/users — create a login and its profile in one action. Admin only.
+ * POST /admin/users — create a login and its profile in one action (no password: people sign in through
+ *   login.jayco.ai with Microsoft). Admin only.
  * DELETE /admin/users — remove a login and its profile (see DELETE below). Admin only.
- * PATCH  /admin/users — block or unblock sign-in, keeping everything (see PATCH below). Admin only.
+ * PATCH  /admin/users — block or unblock sign-in, keeping everything; or set a person's role, which is also
+ *   how someone who signed in but has no access yet is let in (see PATCH below). Admin only.
  *
  * Under /admin on purpose, so the middleware's admin gate covers it as well as the check below.
  * requireAdmin is the check that counts: both handlers run it before anything else, with the same
@@ -16,8 +18,7 @@ import type { UserRole } from '@/lib/types'
  *
  * ── Secrets ────────────────────────────────────────────────────────────────────────────────
  * The service role key is read by createServiceClient from the server environment and never
- * leaves this file's process. The password is handed to Supabase and nothing else: it is not
- * logged, not stored, not returned. Errors are logged as code + status only, and every message
+ * leaves this file's process. Errors are logged as code + status only, and every message
  * sent back is one of the fixed strings below, never a raw error.
  *
  * ── Not atomic ─────────────────────────────────────────────────────────────────────────────
@@ -29,10 +30,7 @@ import type { UserRole } from '@/lib/types'
  * left behind silently.
  */
 
-/** Supabase hashes with bcrypt, which ignores everything past 72 bytes. */
-const MAX_PASSWORD_LENGTH = 72
 const ROLES: UserRole[] = ['user', 'manager', 'admin']
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function fail(status: number, error: string) {
   return NextResponse.json({ error }, { status })
@@ -82,14 +80,12 @@ export async function POST(request: Request) {
     return fail(400, 'The form didn’t arrive. Try again.')
   }
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
-  const password = typeof body.password === 'string' ? body.password : ''
   const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : ''
   const role = body.role as UserRole
   const lineId = typeof body.production_line_id === 'string' ? body.production_line_id : ''
 
-  if (!EMAIL_RE.test(email)) return fail(400, 'Enter a valid email address.')
-  if (password.length < MIN_PASSWORD_LENGTH) return fail(400, `The password needs at least ${MIN_PASSWORD_LENGTH} characters.`)
-  if (password.length > MAX_PASSWORD_LENGTH) return fail(400, `The password can be at most ${MAX_PASSWORD_LENGTH} characters.`)
+  // Only @jayco.com.au people can sign in through login.jayco.ai, so only they can be added.
+  if (readSsoHeader(email).kind !== 'ok') return fail(400, 'Enter their @jayco.com.au email address.')
   if (!fullName) return fail(400, 'Enter their full name.')
   if (!ROLES.includes(role)) return fail(400, 'Choose a role.')
   if (!lineId) return fail(400, 'Choose a production line.')
@@ -100,20 +96,18 @@ export async function POST(request: Request) {
   const service = serviceClientOrNull()
   if (!service) return fail(500, 'The server isn’t set up to create users.')
 
-  // ── 3. The login. Fails cleanly (nothing created) on a duplicate email or a password Supabase rejects. ──
+  // ── 3. The login: no password. It signs in through login.jayco.ai, and an admin adding them here is
+  // the role grant, so there is no "no access yet" marker. Fails cleanly (nothing created) on a duplicate email. ──
   const { data: created, error: createError } = await service.auth.admin.createUser({
     email,
-    password,
     email_confirm: true,
     user_metadata: { full_name: fullName },
+    app_metadata: { [ACCESS_KEY]: 'granted' },
   })
   if (createError || !created?.user) {
     logFailure('createUser', createError)
     if (createError?.code === 'email_exists' || createError?.code === 'user_already_exists') {
-      return fail(409, 'A user with that email already exists.')
-    }
-    if (createError?.code === 'weak_password') {
-      return fail(400, 'Supabase rejected that password as too weak. Use Generate, or a longer one.')
+      return fail(409, 'A user with that email already exists. If they have signed in already, find them in the list and set their role.')
     }
     return fail(502, 'Supabase couldn’t create the login. Nothing was created.')
   }
@@ -239,20 +233,29 @@ export async function DELETE(request: Request) {
 const BLOCK_DURATION = '876000h'
 
 /**
- * PATCH /admin/users — block or unblock a person's sign-in. Admin only, never yourself.
+ * PATCH /admin/users — either block/unblock a person's sign-in ({ id, blocked }) or set their role
+ * ({ id, role }). Admin only. Blocking or unblocking yourself is refused.
  *
+ * ── Block ──
  * Blocking bans the Auth login and touches nothing else: the profile, their name, and every time,
  * note and request they made stay exactly as they are, so their name stays against their work.
- * Unblocking lifts the ban; their existing password works again.
+ * Unblocking lifts the ban. Because the ban is on the Auth login, it holds on every way in: the
+ * middleware and /auth/sso both refuse a banned login, and nothing in the sign-in path lifts it.
  *
  * What blocking does to a session already open (checked live 2026-11-17): the middleware's
- * getUser() is refused for a banned user, so their next page load or navigation sends them to
- * /login, and refreshing the token is refused. But an access token they already hold still works
- * straight against the database until it expires — up to an hour — so a page left open can keep
- * reading and saving until then.
+ * getUser() is refused for a banned user, so their next page load or navigation is refused (the
+ * blocked page, 403), and refreshing the token is refused. But an access token they already hold
+ * still works straight against the database until it expires — up to an hour — so a page left open
+ * can keep reading and saving until then.
+ *
+ * ── Role ──
+ * Sets profiles.role, and marks the Auth user "granted" in app_metadata so a person who signed in
+ * through login.jayco.ai and was waiting on /pending ("No access yet") gets in. Done here, with the
+ * service key, because the marker can only be written with it. Every role change goes through this
+ * route, so no role change can leave a stale "no access yet" marker behind.
  */
 export async function PATCH(request: Request) {
-  const gate = await requireAdmin('block or unblock users')
+  const gate = await requireAdmin('change users')
   if ('denied' in gate) return gate.denied
   const { callerId } = gate
 
@@ -264,12 +267,42 @@ export async function PATCH(request: Request) {
   }
   const id = typeof body.id === 'string' ? body.id : ''
   if (!UUID_RE.test(id)) return fail(400, 'That isn’t a user.')
+
+  const service = serviceClientOrNull()
+  if (!service) return fail(500, 'The server isn’t set up to change users.')
+
+  // ── Role ──
+  if ('role' in body) {
+    const role = body.role as UserRole
+    if (!ROLES.includes(role)) return fail(400, 'Choose a role.')
+
+    const { data: existing } = await service.auth.admin.getUserById(id)
+    if (!existing?.user) return fail(404, 'That user has no login.')
+
+    // The marker first: if the profile write then fails, they are merely let in as 'user' at worst
+    // (the column's default), never left half-promoted. An admin retries and sees the result.
+    const { error: markError } = await service.auth.admin.updateUserById(id, { app_metadata: { [ACCESS_KEY]: 'granted' } })
+    if (markError) {
+      logFailure('grant access', markError)
+      return fail(502, 'Couldn’t save the change. Nothing changed.')
+    }
+    const { data: profile, error: profileError } = await service
+      .from('profiles')
+      .update({ role })
+      .eq('id', id)
+      .select('id, role')
+      .maybeSingle()
+    if (profileError || !profile || profile.role !== role) {
+      logFailure('set role', profileError)
+      return fail(500, 'Couldn’t save the role. Check the list, then try again.')
+    }
+    return NextResponse.json({ id, role: profile.role, pending: false })
+  }
+
+  // ── Block / unblock ──
   if (typeof body.blocked !== 'boolean') return fail(400, 'Say whether to block or unblock.')
   const block = body.blocked
   if (id === callerId) return fail(400, 'You can’t block or unblock your own account.')
-
-  const service = serviceClientOrNull()
-  if (!service) return fail(500, 'The server isn’t set up to change sign-in access.')
 
   const { data: existing } = await service.auth.admin.getUserById(id)
   if (!existing?.user) return fail(404, 'That user has no login to block.')

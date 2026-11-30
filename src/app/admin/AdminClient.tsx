@@ -6,7 +6,6 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import { TimeExclusionBadges } from '@/components/HiddenTimeBadge'
 import { fmtDate, fmtMinutes } from '@/lib/format'
 import { deleteOperationTime } from '@/lib/operationTimes'
-import { MIN_PASSWORD_LENGTH, generatePassword } from '@/lib/newUser'
 import type { ChangeRequestStatus, OperatorChangeRequest, Profile, OperationTimeWithRelations, UserRole } from '@/lib/types'
 
 /** The role picker's options, in ascending authority. Labels are what an admin reads; the
@@ -18,8 +17,9 @@ const ROLE_OPTIONS: { value: UserRole; label: string; hint: string }[] = [
   { value: 'admin', label: 'Admin', hint: 'Everything a manager can do, plus Admin and Config.' },
 ]
 
-/** A profile plus what lives in Auth (email, and whether sign-in is blocked), read server-side in page.tsx. */
-export type AdminUser = Profile & { email: string | null; blocked: boolean }
+/** A profile plus what lives in Auth (email, whether sign-in is blocked, and whether they signed in but
+ * have no role yet), read server-side in page.tsx. */
+export type AdminUser = Profile & { email: string | null; blocked: boolean; pending: boolean }
 
 interface LineOption { id: string; name: string }
 
@@ -54,9 +54,28 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null)
   const [blockingUserId, setBlockingUserId] = useState<string | null>(null)
 
+  /** Through app/admin/users/route.ts (PATCH), which sets the role and, for someone who signed in but
+   * had no access yet, lets them in: the "no access yet" marker can only be cleared with the service key. */
   async function handleRoleChange(userId: string, newRole: UserRole) {
-    const { error } = await supabase.from('profiles').update({ role: newRole }).eq('id', userId)
-    if (!error) setProfiles((prev) => prev.map((p) => p.id === userId ? { ...p, role: newRole } : p))
+    setUserMessage(null)
+    const name = profiles.find((p) => p.id === userId)?.full_name ?? 'The user'
+    try {
+      const res = await fetch(USERS_ROUTE_URL, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: userId, role: newRole }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok) {
+        setUserMessage({ kind: 'error', text: json?.error ?? 'Something went wrong. The role wasn’t changed.' })
+        return
+      }
+      const wasPending = profiles.find((p) => p.id === userId)?.pending
+      setProfiles((prev) => prev.map((p) => p.id === userId ? { ...p, role: newRole, pending: false } : p))
+      if (wasPending) setUserMessage({ kind: 'done', text: `${name} now has access to J-Motion.` })
+    } catch {
+      setUserMessage({ kind: 'error', text: 'Couldn’t reach the server. The role wasn’t changed.' })
+    }
   }
 
   /** Through app/admin/users/route.ts, which deletes the login (and with it the profile) using the
@@ -202,16 +221,18 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
                   <td className="primary">
                     {profile.full_name ?? <em style={{ color: 'var(--text-muted)' }}>No name</em>}
                     {profile.blocked && <>{' '}<span className="badge badge-red" title="Can’t sign in. Their name stays on everything they recorded.">Blocked</span></>}
+                    {profile.pending && <>{' '}<span className="badge badge-amber" title="Signed in with Microsoft but has no access yet. Choose a role to let them in.">No access yet</span></>}
                   </td>
                   <td>{profile.email ?? <em style={{ color: 'var(--text-muted)' }}>—</em>}</td>
                   <td>
                     <select
                       className="select"
                       style={{ minWidth: 0, padding: '4px 8px', fontSize: 12 }}
-                      value={profile.role}
-                      title={ROLE_OPTIONS.find((r) => r.value === profile.role)?.hint}
+                      value={profile.pending ? '' : profile.role}
+                      title={profile.pending ? 'No access yet. Choose a role to let them in.' : ROLE_OPTIONS.find((r) => r.value === profile.role)?.hint}
                       onChange={(e) => handleRoleChange(profile.id, e.target.value as UserRole)}
                     >
+                      {profile.pending && <option value="" disabled>Choose a role…</option>}
                       {ROLE_OPTIONS.map((r) => (
                         <option key={r.value} value={r.value} title={r.hint}>{r.label}</option>
                       ))}
@@ -308,7 +329,7 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
       {confirm && confirm.type === 'block' && (
         <ConfirmDialog
           title={`Block ${confirmName(confirm.id)} from signing in?`}
-          message={`${confirmName(confirm.id)} won’t be able to sign in. Their recorded times, notes and name against their work all stay. If they have J-Motion open, they’re sent to the sign-in page the next time a page loads, though a page already open can keep working for up to an hour. You can unblock them at any time.`}
+          message={`${confirmName(confirm.id)} won’t be able to sign in. Their recorded times, notes and name against their work all stay. If they have J-Motion open, the next page they load is refused, though a page already open can keep working for up to an hour. You can unblock them at any time.`}
           confirmLabel="Block sign-in"
           danger
           onConfirm={() => handleSetBlocked(confirm.id, true)}
@@ -318,7 +339,7 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
       {confirm && confirm.type === 'unblock' && (
         <ConfirmDialog
           title={`Unblock ${confirmName(confirm.id)}?`}
-          message={`${confirmName(confirm.id)} will be able to sign in again with their existing password.`}
+          message={`${confirmName(confirm.id)} will be able to sign in again.`}
           confirmLabel="Unblock"
           onConfirm={() => handleSetBlocked(confirm.id, false)}
           onCancel={() => setConfirm(null)}
@@ -346,7 +367,8 @@ const USERS_ROUTE_URL = '/jmotion/admin/users'
 /**
  * Add user — creates the login and the profile in one call to app/admin/users/route.ts, which
  * checks the caller is an admin and does the work with the service key. Nothing here touches
- * Supabase directly. The password is shown back once on success, then cleared with the form.
+ * Supabase directly. There is no password: the person signs in with Microsoft through login.jayco.ai,
+ * and adding them here gives them their role straight away.
  */
 function AddUserForm({ lines, onCreated, onClose }: {
   lines: LineOption[]
@@ -354,17 +376,14 @@ function AddUserForm({ lines, onCreated, onClose }: {
   onClose: () => void
 }) {
   const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
   const [role, setRole] = useState<UserRole>('user')
   const [lineId, setLineId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState<{ email: string; name: string; password: string } | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [done, setDone] = useState<{ email: string; name: string } | null>(null)
 
-  const tooShort = password.length > 0 && password.length < MIN_PASSWORD_LENGTH
-  const ready = email.trim() && fullName.trim() && password.length >= MIN_PASSWORD_LENGTH && lineId && !busy
+  const ready = email.trim() && fullName.trim() && lineId && !busy
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -375,7 +394,7 @@ function AddUserForm({ lines, onCreated, onClose }: {
       const res = await fetch(USERS_ROUTE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, full_name: fullName, role, production_line_id: lineId }),
+        body: JSON.stringify({ email, full_name: fullName, role, production_line_id: lineId }),
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json?.user) {
@@ -383,8 +402,8 @@ function AddUserForm({ lines, onCreated, onClose }: {
         return
       }
       onCreated(json.user as AdminUser)
-      setDone({ email: json.user.email, name: json.user.full_name ?? fullName, password })
-      setEmail(''); setPassword(''); setFullName(''); setRole('user'); setLineId('')
+      setDone({ email: json.user.email, name: json.user.full_name ?? fullName })
+      setEmail(''); setFullName(''); setRole('user'); setLineId('')
     } catch {
       setError('Couldn’t reach the server. Nothing was created.')
     } finally {
@@ -401,26 +420,9 @@ function AddUserForm({ lines, onCreated, onClose }: {
     return (
       <div className="card" style={{ padding: 20, marginBottom: 16, borderLeft: '4px solid var(--green)' }}>
         <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--text)' }}>{done.name} can sign in now</h2>
-        <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '6px 0 14px' }}>
-          Pass these on. The password is shown only this once — it isn’t stored anywhere you can see it again.
+        <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '6px 0 0' }}>
+          {done.email} signs in with their Jayco Microsoft account at https://jmotion.jayco.ai. There is no password to pass on.
         </p>
-        <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 16px', margin: 0, fontSize: 14 }}>
-          <dt style={{ color: 'var(--text-mid)', fontWeight: 600 }}>Email</dt>
-          <dd style={{ margin: 0 }}>{done.email}</dd>
-          <dt style={{ color: 'var(--text-mid)', fontWeight: 600 }}>Password</dt>
-          <dd style={{ margin: 0, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <code style={{ fontSize: 16, fontWeight: 700, letterSpacing: '0.04em' }}>{done.password}</code>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => {
-                navigator.clipboard?.writeText(done.password).then(() => setCopied(true), () => setCopied(false))
-              }}
-            >
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </dd>
-        </dl>
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
           <button type="button" className="btn-primary" onClick={finish}>Done</button>
         </div>
@@ -438,26 +440,7 @@ function AddUserForm({ lines, onCreated, onClose }: {
         </div>
         <div>
           <label className="label" htmlFor="nu-email">Email</label>
-          <input id="nu-email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
-        </div>
-        <div>
-          <label className="label" htmlFor="nu-password">Password</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              id="nu-password"
-              className="input"
-              type="text"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="new-password"
-              spellCheck={false}
-              aria-describedby="nu-password-hint"
-            />
-            <button type="button" className="btn-ghost" onClick={() => setPassword(generatePassword())}>Generate</button>
-          </div>
-          <p id="nu-password-hint" style={{ fontSize: 12, margin: '4px 0 0', color: tooShort ? 'var(--red)' : 'var(--text-muted)' }}>
-            At least {MIN_PASSWORD_LENGTH} characters.
-          </p>
+          <input id="nu-email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" placeholder="first.last@jayco.com.au" />
         </div>
         <div>
           <label className="label" htmlFor="nu-role">Role</label>
