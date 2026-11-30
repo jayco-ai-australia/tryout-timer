@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { canAccessAdminArea } from '@/lib/permissions'
@@ -64,7 +64,6 @@ function writePref(rail: boolean) {
 
 export default function Nav() {
   const pathname = usePathname()
-  const router = useRouter()
   const [role, setRole] = useState<UserRole | null>(null)
   const [email, setEmail] = useState<string | null>(null)
   /**
@@ -167,10 +166,10 @@ export default function Nav() {
     }
   }, [open, flyout])
 
-  async function handleLogout() {
-    await supabase.auth.signOut()
-    router.push('/login')
-    router.refresh()
+  // /logout (a route handler) ends the Supabase session and sends the browser to login.jayco.ai/logout, which
+  // ends the shared sign-in. A full page load on purpose, and the base path by hand: router.push adds neither.
+  function handleLogout() {
+    window.location.assign('/jmotion/logout')
   }
 
   function isActive(href: string) {

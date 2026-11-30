@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint src"
+    "lint": "eslint src",
+    "test": "node --test \"src/**/*.test.mjs\""
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",
