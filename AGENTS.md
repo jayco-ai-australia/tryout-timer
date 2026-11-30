@@ -6,7 +6,7 @@ Read this before changing anything in this project. It applies to every AI tool 
 Production-line time study for Jayco manufacturing: operations, jobs, sections, recorded times, labour matrix, estimates, reports.
 - Next.js 14 (App Router), served at `https://jmotion.jayco.ai/jmotion` (basePath `/jmotion`).
 - Data and user accounts live in Supabase (cloud project `kefllvzdvxbonqnyijpv`). Row Level Security (RLS) protects the tables.
-- `src/lib/permissions.ts` is where every "may this person do that?" is answered. Roles: `user`, `manager`, `admin` (`profiles.role`).
+- `src/lib/permissions.ts` is where every "may this person do that?" is answered. Roles: `viewer`, `user`, `manager`, `admin` (`profiles.role`), plus **No access** (the Auth marker below). `src/lib/roles.ts` holds the role list and the rules for changing a role.
 
 ## How sign-in works (do not change it)
 People sign in with their Microsoft work account through the Jayco sign-in service at `login.jayco.ai`. The web server (Caddy) checks that sign-in before any request reaches this app and passes the person's email in the `X-Jayco-User-Email` header. On the first visit the app opens a normal Supabase session for that email. Details: `docs/LOGIN.md`.
@@ -31,16 +31,31 @@ There are no passwords and no sign-up page, on purpose.
 If a request seems to need any of the above, stop and say so instead of doing it.
 
 ## Who can do what (safe to change)
-Access is decided inside the app, and this is the part to build on:
+
+**The database enforces access. The app only offers what the database will allow.** Migration `009_access_roles.sql` puts RESTRICTIVE row-level-security policies (`zz_access_*`) on every public table: reading needs `jmotion_has_access()`, writing needs `jmotion_can_write()`. Both read the person's CURRENT state (not the token), so a change in Admin takes effect on their next request.
+
+Jayco access rule for every app: minimum = **No access** (the default) + **Admin**. J-Motion also has:
+
+| Role | May |
+|---|---|
+| No access | open nothing (parked on `/pending`); the database refuses every read and write |
+| `viewer` | read everything; change nothing (database and app) |
+| `user` | record times, edit their own recorded times, links, notes |
+| `manager` | as user, plus edit and delete any recorded time and change the line's structure |
+| `admin` | everything, plus `/admin` and `/config` |
+
 - A person who arrives for the first time through login.jayco.ai gets a profile automatically and has **no access** (they see "No access yet" at `/pending`) until an admin gives them a role in Admin > Users. The marker is `app_metadata.jmotion_access = "pending"` on the Auth user; the six original users have none and keep their roles.
-- Every role change goes through `PATCH /admin/users` (`src/app/admin/users/route.ts`), which sets `profiles.role` and clears the marker. Do not write `profiles.role` from the browser client.
-- **Blocked** people (Admin > Users > Block sign-in) have a banned Auth login. Keep it that way: nothing in the sign-in path may lift or ignore a ban.
+- Every role change goes through `PATCH /admin/users` (`src/app/admin/users/route.ts`), which sets `profiles.role` and the marker together (Viewer / User / Manager / Admin = "granted"; **No access** = "pending", role set to the least-privileged `user`, profile kept). Do not write `profiles.role` from the browser client: the database refuses it (a trigger on `profiles`).
+- The route refuses: changing your own role, and removing, blocking or deleting the last active admin (`src/lib/roles.ts`, tested in `src/lib/roles.test.mjs`). Every role change, add, block, unblock and delete is logged (one line) and written to `public.role_audit`.
+- **Blocked** people (Admin > Users > Block sign-in) have a banned Auth login. Keep it that way: nothing in the sign-in path may lift or ignore a ban. The database also refuses a blocked person at once.
 - `/admin` and `/config` are admin only (`canAccessAdminArea`); manager is authority over recorded work, not over the application.
+- Viewers: `canWrite(role)` (`src/lib/permissions.ts`) is the one check for "may change anything". Hide or disable a write with it (or `useViewOnly()` from `src/lib/viewerMode.ts` where a screen has no role prop). `/collect`, `/tryouts`, `/estimate` and `/setup` only write, so a viewer is sent to the dashboard (`WRITE_ONLY_SCREENS`). The browser Supabase client (`src/lib/supabase/client.ts`) also refuses a viewer's write with "You have view-only access." and turns a database refusal into plain words. That guard is a second line, never the only one.
 
 When you add or change permissions:
-1. Enforce them in the database with RLS policies where you can, not only by hiding buttons. Hiding a button is fine as well, but it is never the only check.
+1. Enforce them in the database with RLS policies, not only by hiding buttons. A new table needs RLS on and the four `zz_access_*` policies (re-run the loop in 009) so it is covered. Hiding a button is fine as well, but it is never the only check.
 2. Route handlers and server code must check the signed-in user's rights again before writing.
 3. Keep "no access by default" for new people.
+4. A SECURITY DEFINER function skips RLS: give it an explicit check on `jmotion_can_write()` or revoke EXECUTE from `authenticated`.
 
 ## Database changes
 - Write each change as a new SQL file: `supabase/migrations/NNN_short_name.sql` (next number after the highest one there).

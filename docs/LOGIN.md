@@ -21,9 +21,27 @@ J-Motion no longer has its own sign-in. People sign in once at **login.jayco.ai*
 ## Access rules
 
 - **Blocked** = the Supabase Auth login is banned (Admin > Users > Block sign-in sets `banned_until` far in the future; Unblock clears it). Nothing in the new sign-in lifts it: `/auth/sso` reads the ban from Auth with the service key and answers 403 without redeeming a token; Supabase itself refuses `getUser()` for a banned login, so an existing session stops working on its next page load; the middleware also checks `banned_until` as a second line. A blocked person who is also waiting for a role is blocked, not parked.
-- **No role yet** = the Auth user has `app_metadata.jmotion_access = "pending"`. Only the service role key can write `app_metadata` (a person cannot edit their own), so it cannot be forged from the browser. `/auth/sso` sets it on every **brand-new** user; the six existing users have no marker and keep their roles. An admin ends it by choosing a role for them in **Admin > Users** (the row shows a "No access yet" badge and a "Choose a role..." picker); every role change goes through `PATCH /admin/users`, which sets `profiles.role` and marks the Auth user `"granted"`. Adding a person with **Add user** (no password any more) is the same grant. There is no self sign-up.
-- No SQL was needed: the profile trigger still creates a `profiles` row (role `user`, the column default) for a first-time person, but the app treats a pending person as having no access and the Users list shows them as "No access yet", not as a `user`.
-- **Limit of this design:** the "no access yet" rule is enforced by the app (middleware and server code), not by row-level security. A pending person has a Supabase session whose database rights are those of the `user` role, so someone technical could call the Supabase API directly with their own session token. They are already an authenticated Jayco staff member, and `user` is the lowest role, but if this must be airtight, the fix is a database change (a role value or `access` column that the RLS policies check). That needs SQL, written as a file under `supabase/migrations/` and run by Tyson.
+- **No access** = the Auth user has `app_metadata.jmotion_access = "pending"`. Only the service role key can write `app_metadata` (a person cannot edit their own), so it cannot be forged from the browser. `/auth/sso` sets it on every **brand-new** user; the six existing users have no marker and keep their roles. An admin ends it by choosing a role for them in **Admin > Users** (the row shows a "No access yet" badge and the picker reads "No access"); every role change goes through `PATCH /admin/users`, which sets `profiles.role` and the marker together. Choosing **No access** for someone who already had a role marks them `"pending"` again, keeps the profile and sets the role to the least-privileged `user`. Adding a person with **Add user** (no password any more) is a grant. There is no self sign-up.
+- The profile trigger still creates a `profiles` row (role `user`, the column default) for a first-time person; the app and the database both treat a pending person as having no access, and the Users list shows them as "No access yet", not as a `user`.
+
+## Roles and who enforces them
+
+Jayco access rule for every app: minimum = **No access** (the default) + **Admin**. J-Motion keeps `user` and `manager` and adds **Viewer** (read only).
+
+| Role | Database (`009_access_roles.sql`) | App |
+|---|---|---|
+| No access (pending) | no reads, no writes | `/pending` only |
+| Blocked (banned login) | no reads, no writes | 403 page |
+| `viewer` | reads everything, writes nothing | every write hidden or disabled; `/collect`, `/tryouts`, `/estimate`, `/setup` redirect to the dashboard |
+| `user`, `manager`, `admin` | as before (the older policies decide who may edit what) | `src/lib/permissions.ts` |
+
+**The database enforces access, not only the app.** Migration 009 adds RESTRICTIVE policies (`zz_access_select/insert/update/delete`) to every public table that has RLS on. They AND with the older policies, so nothing is loosened. They call three SECURITY DEFINER helpers that read the person's CURRENT state from `auth.users` and `profiles` (not the token): `jmotion_has_access()` (false when no access, blocked, or no profile), `jmotion_can_write()` (has access and not viewer), `jmotion_is_admin()`. So a pending, blocked or viewer person who calls the Supabase API directly with their own session is refused, and a change in Admin works on their next request with no re-sign-in. A trigger on `profiles` stops anyone using the API from changing a role (the "update own profile" policy would otherwise let a person make themselves admin), and the three bulk-import functions from migration 004 (SECURITY DEFINER) are limited to the server key.
+
+Admin rules (`src/app/admin/users/route.ts`, rules in `src/lib/roles.ts`): you cannot change your own role; the last active admin cannot be demoted, set to No access, blocked or deleted; every add, role change, block, unblock and delete is logged and written to `public.role_audit` (admins can read it).
+
+The pending page's **Check again** refreshes the session first (`supabase.auth.refreshSession()`) and then reloads, so a person who has just been given a role gets in without signing out.
+
+Tables with RLS switched OFF are not covered by 009 (they are open to anyone holding a key). 009 names them in its notices and its last query, and `009_precheck.sql` lists them.
 
 ## Settings
 
@@ -53,6 +71,25 @@ Later deploys are the usual `scripts/build-and-swap.sh` (or `deploy.sh`, which c
 
 Reverse order. Put the previous `/jmotion*` block back in the main Caddyfile and reload Caddy. In `~/Projects/tryout-timer`: `git revert -m 1 <merge commit>` (or reset `main` to `409b43c` if nothing else landed), `scripts/build-and-swap.sh`, then `pm2 delete j-motion && pm2 start ecosystem.config.js && pm2 save` (the old `ecosystem.config.js` comes back with the revert, so the app listens on all addresses again). Finally remove `jmotion-ai.caddy` and reload Caddy (or leave it: it only adds the Microsoft gate in front). Password sign-in returns with the old code; the Supabase users and their passwords were never touched. Anyone created through the new sign-in keeps a Supabase user with no password: an admin can set one in the Supabase dashboard if they must sign in the old way.
 
+## Deploy the access roles (migration 009), in this order
+
+All of it is done by Tyson in the Supabase SQL editor for project `kefllvzdvxbonqnyijpv`. Run the SQL BEFORE deploying the 0.2.0 build, or straight after: the Admin screen offers Viewer, which the old role check would refuse until 009 has run.
+
+1. `supabase/migrations/009_precheck.sql` (read only). Read the sections: the role check, role counts, **RLS is OFF** tables, the policies on `profiles`, views and SECURITY DEFINER functions that skip RLS. If anything surprises you, stop and ask.
+2. `supabase/migrations/009_access_roles.sql` (one transaction). Its last query is the verification: every table with RLS on shows `4 of 4`; the role check lists viewer; read the **LOOK AT** rows.
+3. Check in the app: an existing admin and a user still work; set a test person to No access and to Viewer in Admin > Users and confirm they are shut out / read only.
+4. Undo, if needed: `supabase/migrations/009_access_roles_rollback.sql` (refuses while anyone is a Viewer; change them first).
+
 ## Not in this app any more
 
 Password sign-in, sign-up, forgot/reset password, the Add user password, and `/auth/callback` (it only served emailed links). `/login` is now a redirect into login.jayco.ai.
+
+## Changelog
+
+### 0.2.0 (access roles, the database enforces access)
+- New role **Viewer** (read only), and **No access** as a choice in Admin > Users (marks the login pending again, keeps the profile). User, Manager and Admin are unchanged.
+- `supabase/migrations/009_access_roles.sql`: restrictive row-level-security policies on every public table; helpers `jmotion_has_access()`, `jmotion_can_write()`, `jmotion_is_admin()`; a trigger that stops anyone using the API from changing a role; `role_audit`; the bulk-import functions limited to the server key. Pre-check and rollback files sit beside it. **Not yet run.**
+- Admin > Users: you cannot change your own role; the last active admin cannot be demoted, blocked, deleted or set to No access; every add, role change, block, unblock and delete is logged and audited.
+- Viewers: no Add Time, no Collect / Try Outs / Estimate / Setup, no unlink or copy on Model Total, no apply or enter-times in the Labour Matrix cell, no notes or saves in the times drawer; a refused write reads "You have view-only access.".
+- "Check again" on the No access yet page refreshes the session before reloading.
+- Service worker cache bumped to `tryout-timer-v3`.

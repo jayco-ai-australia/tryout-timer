@@ -234,7 +234,7 @@ export default function InformationClient() {
           <p>
             Correcting a time through Try Outs changes the figure on the existing record. A record is marked as
             replaced when someone makes an earlier record current again in the times drawer. Deleting removes
-            a record outright, and is limited to managers and admins.
+            a record outright, and is limited to managers and admins. A viewer can see every record but can’t change or delete any.
           </p>
         </section>
 

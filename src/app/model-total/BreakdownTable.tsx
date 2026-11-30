@@ -80,10 +80,11 @@ export default function BreakdownTable({
   onToggleJob: (jobId: string) => void
   operatorLabelFor: (operatorIds: string[]) => string
   copiedSourceByOperation: Record<string, string>
-  onAddTime: (jobId: string, jobName: string, operationId?: string) => void
+  /** Absent = the viewer may not change anything: no Add Time, no unlink, and "View times" for "Edit times". */
+  onAddTime?: (jobId: string, jobName: string, operationId?: string) => void
   onEditTimes: (operationId: string, operationName: string) => void
-  onUnlinkJob: (jobId: string, jobName: string) => void
-  onUnlinkOperation: (jobId: string, jobName: string, operationId: string, operationName: string) => void
+  onUnlinkJob?: (jobId: string, jobName: string) => void
+  onUnlinkOperation?: (jobId: string, jobName: string, operationId: string, operationName: string) => void
 }) {
   return (
     <>
@@ -199,10 +200,11 @@ function JobRows({
   onToggle: () => void
   operatorLabel: string
   copiedSourceByOperation: Record<string, string>
-  onAddTime: (jobId: string, jobName: string, operationId?: string) => void
+  /** Absent = the viewer may not change anything: no Add Time, no unlink, and "View times" for "Edit times". */
+  onAddTime?: (jobId: string, jobName: string, operationId?: string) => void
   onEditTimes: (operationId: string, operationName: string) => void
-  onUnlinkJob: (jobId: string, jobName: string) => void
-  onUnlinkOperation: (jobId: string, jobName: string, operationId: string, operationName: string) => void
+  onUnlinkJob?: (jobId: string, jobName: string) => void
+  onUnlinkOperation?: (jobId: string, jobName: string, operationId: string, operationName: string) => void
 }) {
   return (
     <>
@@ -226,13 +228,15 @@ function JobRows({
         <FigureCells r={jobRollup(job)} showJobs={false} />
         <td className="sec-num"><CoverageBadge timedOps={job.timedOps} totalOps={job.totalOps} /></td>
         <td className="sec-actions">
-          {job.missing.length > 0 && (
+          {onAddTime && job.missing.length > 0 && (
             <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName)}>Add Time</button>
           )}
-          <UnlinkButton
-            onUnlink={() => onUnlinkJob(job.jobId, job.jobName)}
-            title={`${UNLINK_LABEL} — remove ${job.jobName} from ${modelName}. The job, its operations and every recorded time are kept.`}
-          />
+          {onUnlinkJob && (
+            <UnlinkButton
+              onUnlink={() => onUnlinkJob(job.jobId, job.jobName)}
+              title={`${UNLINK_LABEL} — remove ${job.jobName} from ${modelName}. The job, its operations and every recorded time are kept.`}
+            />
+          )}
         </td>
       </tr>
       {/* A timed row drills into its records; the whole row is the target. */}
@@ -257,11 +261,13 @@ function JobRows({
           <td className="sec-num">{fmtMinutes(r.minutes)}m</td>
           <td className="sec-num" style={{ ...MUTED, fontSize: 12 }}>{r.archived === 0 ? 'current' : `current · +${r.archived}`}</td>
           <td className="sec-actions">
-            <button type="button" style={LINK} onClick={(e) => { e.stopPropagation(); onEditTimes(r.operationId, r.operationName) }}>Edit times</button>
-            <UnlinkButton
-              onUnlink={() => onUnlinkOperation(job.jobId, job.jobName, r.operationId, r.operationName)}
-              title={`${UNLINK_LABEL} — remove ${r.operationName} from ${modelName}. Its recorded times are kept, they just stop counting for this model.`}
-            />
+            <button type="button" style={LINK} onClick={(e) => { e.stopPropagation(); onEditTimes(r.operationId, r.operationName) }}>{onUnlinkOperation ? 'Edit times' : 'View times'}</button>
+            {onUnlinkOperation && (
+              <UnlinkButton
+                onUnlink={() => onUnlinkOperation(job.jobId, job.jobName, r.operationId, r.operationName)}
+                title={`${UNLINK_LABEL} — remove ${r.operationName} from ${modelName}. Its recorded times are kept, they just stop counting for this model.`}
+              />
+            )}
           </td>
         </tr>
       ))}
@@ -272,11 +278,13 @@ function JobRows({
           <td className="sec-num" style={MUTED}>—</td>
           <td className="sec-num"><span className="mt-untimed" style={{ fontSize: 12 }}>not timed</span></td>
           <td className="sec-actions">
-            <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, m.operationId)}>Add Time</button>
-            <UnlinkButton
-              onUnlink={() => onUnlinkOperation(job.jobId, job.jobName, m.operationId, m.operationName)}
-              title={`${UNLINK_LABEL} — remove ${m.operationName} from ${modelName}. The operation itself is not deleted.`}
-            />
+            {onAddTime && <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, m.operationId)}>Add Time</button>}
+            {onUnlinkOperation && (
+              <UnlinkButton
+                onUnlink={() => onUnlinkOperation(job.jobId, job.jobName, m.operationId, m.operationName)}
+                title={`${UNLINK_LABEL} — remove ${m.operationName} from ${modelName}. The operation itself is not deleted.`}
+              />
+            )}
           </td>
         </tr>
       ))}
@@ -294,7 +302,8 @@ export function NotYetTimedTable({
 }: {
   lines: LineNode[]
   showLineHeadings: boolean
-  onAddTime: (jobId: string, jobName: string, operationId?: string) => void
+  /** Absent = the viewer may not change anything: no Add Time, no unlink, and "View times" for "Edit times". */
+  onAddTime?: (jobId: string, jobName: string, operationId?: string) => void
 }) {
   return (
     <>
@@ -339,7 +348,7 @@ export function NotYetTimedTable({
                               </td>
                               <td className="sec-num">{job.missing.length} of {job.totalOps}</td>
                               <td className="sec-actions">
-                                <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName)}>Add Time</button>
+                                {onAddTime && <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName)}>Add Time</button>}
                               </td>
                             </tr>
                             {job.missing.map((m) => (
@@ -347,7 +356,7 @@ export function NotYetTimedTable({
                                 <td className="mt-name mt-op-name" title={m.operationName}>{m.operationName}</td>
                                 <td />
                                 <td className="sec-actions">
-                                  <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, m.operationId)}>Add Time</button>
+                                  {onAddTime && <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, m.operationId)}>Add Time</button>}
                                 </td>
                               </tr>
                             ))}

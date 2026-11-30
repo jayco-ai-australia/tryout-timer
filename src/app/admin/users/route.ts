@@ -2,15 +2,29 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/service'
 import { canAccessAdminArea } from '@/lib/permissions'
-import { ACCESS_KEY, readSsoHeader } from '@/lib/sso-gate'
+import {
+  accessOf,
+  auditLine,
+  isRole,
+  planBlock,
+  planDelete,
+  planRoleChange,
+  type AuditEntry,
+  type TargetState,
+} from '@/lib/roles'
+import { ACCESS_KEY, isBannedNow, isPendingMetadata, readSsoHeader } from '@/lib/sso-gate'
 import type { UserRole } from '@/lib/types'
 
 /**
  * POST /admin/users — create a login and its profile in one action (no password: people sign in through
  *   login.jayco.ai with Microsoft). Admin only.
  * DELETE /admin/users — remove a login and its profile (see DELETE below). Admin only.
- * PATCH  /admin/users — block or unblock sign-in, keeping everything; or set a person's role, which is also
- *   how someone who signed in but has no access yet is let in (see PATCH below). Admin only.
+ * PATCH  /admin/users — block or unblock sign-in, keeping everything; or set a person's role (Viewer, User,
+ *   Manager, Admin) or "No access", which is also how someone who signed in but has no access yet is let in
+ *   (see PATCH below). Admin only. Never your own role; never the last admin (change, block or delete).
+ *
+ * Every change is audited: a log line (who, whom, from, to, when) and a row in public.role_audit
+ * (migration 009; skipped quietly if that table is not there yet).
  *
  * Under /admin on purpose, so the middleware's admin gate covers it as well as the check below.
  * requireAdmin is the check that counts: both handlers run it before anything else, with the same
@@ -30,7 +44,9 @@ import type { UserRole } from '@/lib/types'
  * left behind silently.
  */
 
-const ROLES: UserRole[] = ['user', 'manager', 'admin']
+// The role list and every rule about changing a role (own role, last admin, No access) live in
+// lib/roles.ts, as pure functions with tests (src/lib/roles.test.mjs). This file reads the facts,
+// asks them, and writes what they say.
 
 function fail(status: number, error: string) {
   return NextResponse.json({ error }, { status })
@@ -54,8 +70,49 @@ async function requireAdmin(action: string) {
   if (!canAccessAdminArea((callerProfile?.role ?? null) as UserRole | null)) {
     return { denied: fail(403, `Only an admin can ${action}.`) } as const
   }
-  return { callerId: caller.id, supabase } as const
+  return { callerId: caller.id, callerEmail: caller.email ?? null, supabase } as const
 }
+
+type ServiceClient = ReturnType<typeof createServiceClient>
+
+/** What the guards need to know about one person: role, "No access" marker, blocked. */
+function targetState(role: string | null | undefined, authUser: { app_metadata?: unknown; banned_until?: string | null } | null | undefined): TargetState {
+  return {
+    role: isRole(role) ? role : null,
+    pending: isPendingMetadata(authUser?.app_metadata),
+    blocked: isBannedNow(authUser?.banned_until ?? null),
+  }
+}
+
+/**
+ * How many OTHER admins can sign in and use the app right now (role admin, not "No access", not
+ * blocked). null when it could not be worked out, in which case the caller refuses: a guard that
+ * cannot count must not guess.
+ */
+async function countOtherActiveAdmins(service: ServiceClient, excludeId: string): Promise<number | null> {
+  const { data: admins, error } = await service.from('profiles').select('id').eq('role', 'admin').neq('id', excludeId)
+  if (error || !admins) {
+    logFailure('count admins', error)
+    return null
+  }
+  let count = 0
+  for (const a of admins as { id: string }[]) {
+    const { data, error: userError } = await service.auth.admin.getUserById(a.id)
+    if (userError || !data?.user) continue
+    const user = data.user as unknown as { app_metadata?: unknown; banned_until?: string | null }
+    if (!isPendingMetadata(user.app_metadata) && !isBannedNow(user.banned_until ?? null)) count += 1
+  }
+  return count
+}
+
+/** The audit trail: always a log line; a role_audit row too once migration 009 has made the table. */
+async function audit(service: ServiceClient, entry: AuditEntry) {
+  console.log(auditLine(entry))
+  const { error } = await service.from('role_audit').insert(entry)
+  if (error) logFailure('audit row (run migration 009 if the table is missing)', error)
+}
+
+const COULD_NOT_CHECK = 'Couldn’t check who the other admins are. Nothing changed. Try again.'
 
 /** The service client, or null when the key isn't in the server environment. Never logs the key. */
 function serviceClientOrNull() {
@@ -70,7 +127,7 @@ export async function POST(request: Request) {
   // ── 1. The caller must be an admin. Nothing else happens until this passes. ──
   const gate = await requireAdmin('add users')
   if ('denied' in gate) return gate.denied
-  const { supabase } = gate
+  const { supabase, callerId, callerEmail } = gate
 
   // ── 2. Validate everything before calling Supabase. ──
   let body: Record<string, unknown>
@@ -87,7 +144,7 @@ export async function POST(request: Request) {
   // Only @jayco.com.au people can sign in through login.jayco.ai, so only they can be added.
   if (readSsoHeader(email).kind !== 'ok') return fail(400, 'Enter their @jayco.com.au email address.')
   if (!fullName) return fail(400, 'Enter their full name.')
-  if (!ROLES.includes(role)) return fail(400, 'Choose a role.')
+  if (!isRole(role)) return fail(400, 'Choose a role.')
   if (!lineId) return fail(400, 'Choose a production line.')
 
   const { data: line } = await supabase.from('production_lines').select('id, name').eq('id', lineId).maybeSingle()
@@ -131,6 +188,11 @@ export async function POST(request: Request) {
     return fail(500, 'Couldn’t save the profile, so the login was removed again. Nothing was created.')
   }
 
+  await audit(service, {
+    action: 'add', actor_id: callerId, actor_email: callerEmail, target_id: newId, target_email: email,
+    old_role: null, new_role: role, old_access: null, new_access: 'granted', detail: null,
+  })
+
   return NextResponse.json(
     {
       user: {
@@ -171,7 +233,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export async function DELETE(request: Request) {
   const gate = await requireAdmin('delete users')
   if ('denied' in gate) return gate.denied
-  const { callerId } = gate
+  const { callerId, callerEmail } = gate
 
   let body: Record<string, unknown>
   try {
@@ -181,8 +243,6 @@ export async function DELETE(request: Request) {
   }
   const id = typeof body.id === 'string' ? body.id : ''
   if (!UUID_RE.test(id)) return fail(400, 'That isn’t a user.')
-  if (id === callerId) return fail(400, 'You can’t delete your own account.')
-
   const service = serviceClientOrNull()
   if (!service) return fail(500, 'The server isn’t set up to delete users.')
 
@@ -193,6 +253,14 @@ export async function DELETE(request: Request) {
   const hasLogin = !!authUser?.user
   if (!hasLogin && !profile) return fail(404, 'That user no longer exists.')
   const name = profile?.full_name || authUser?.user?.email || 'This user'
+
+  // ── Never the last admin. ──
+  const profileRole = (await service.from('profiles').select('role').eq('id', id).maybeSingle()).data?.role ?? null
+  const state = targetState(profileRole, authUser?.user as unknown as { app_metadata?: unknown; banned_until?: string | null } | null)
+  const others = await countOtherActiveAdmins(service, id)
+  if (others === null) return fail(502, COULD_NOT_CHECK)
+  const plan = planDelete({ callerId, targetId: id, target: state, otherActiveAdmins: others })
+  if (!plan.ok) return fail(plan.status, plan.error)
 
   // ── Anything they recorded blocks the delete. Say what, and stop before touching anything. ──
   const counts = await Promise.all(USER_REFERENCES.map(async (ref) => {
@@ -226,6 +294,11 @@ export async function DELETE(request: Request) {
     }
   }
 
+  await audit(service, {
+    action: 'delete', actor_id: callerId, actor_email: callerEmail, target_id: id, target_email: authUser?.user?.email ?? null,
+    old_role: state.role, new_role: null, old_access: accessOf(state.pending), new_access: null, detail: null,
+  })
+
   return NextResponse.json({ deleted: id, login: hasLogin ? 'deleted' : 'none' })
 }
 
@@ -233,31 +306,32 @@ export async function DELETE(request: Request) {
 const BLOCK_DURATION = '876000h'
 
 /**
- * PATCH /admin/users — either block/unblock a person's sign-in ({ id, blocked }) or set their role
- * ({ id, role }). Admin only. Blocking or unblocking yourself is refused.
+ * PATCH /admin/users — either block/unblock a person's sign-in ({ id, blocked }) or set their access
+ * ({ id, role }, where role is 'viewer' | 'user' | 'manager' | 'admin' | 'none'). Admin only.
+ * Never your own account, and never the last admin (lib/roles decides; this reads the facts).
  *
  * ── Block ──
  * Blocking bans the Auth login and touches nothing else: the profile, their name, and every time,
  * note and request they made stay exactly as they are, so their name stays against their work.
  * Unblocking lifts the ban. Because the ban is on the Auth login, it holds on every way in: the
  * middleware and /auth/sso both refuse a banned login, and nothing in the sign-in path lifts it.
- *
- * What blocking does to a session already open (checked live 2026-11-17): the middleware's
- * getUser() is refused for a banned user, so their next page load or navigation is refused (the
- * blocked page, 403), and refreshing the token is refused. But an access token they already hold
- * still works straight against the database until it expires — up to an hour — so a page left open
- * can keep reading and saving until then.
+ * The database refuses a blocked person's reads and writes at once as well (migration 009), so a
+ * session already open stops working on its next request instead of lingering for up to an hour.
  *
  * ── Role ──
- * Sets profiles.role, and marks the Auth user "granted" in app_metadata so a person who signed in
- * through login.jayco.ai and was waiting on /pending ("No access yet") gets in. Done here, with the
- * service key, because the marker can only be written with it. Every role change goes through this
- * route, so no role change can leave a stale "no access yet" marker behind.
+ * 'viewer' | 'user' | 'manager' | 'admin' set profiles.role and mark the Auth user "granted" in
+ * app_metadata, so a person who signed in through login.jayco.ai and was waiting on /pending gets in.
+ * 'none' (No access) marks the Auth user "pending" again and sets the role to the least-privileged
+ * 'user', keeping the profile, so the marker and the role always agree. The marker can only be written
+ * with the service key, which is why every role change goes through here.
+ *
+ * Order of the two writes fails closed: access is taken away first and given last, so a failure
+ * between them never leaves someone with more access than the admin chose.
  */
 export async function PATCH(request: Request) {
   const gate = await requireAdmin('change users')
   if ('denied' in gate) return gate.denied
-  const { callerId } = gate
+  const { callerId, callerEmail } = gate
 
   let body: Record<string, unknown>
   try {
@@ -273,39 +347,68 @@ export async function PATCH(request: Request) {
 
   // ── Role ──
   if ('role' in body) {
-    const role = body.role as UserRole
-    if (!ROLES.includes(role)) return fail(400, 'Choose a role.')
+    const choice = body.role
 
     const { data: existing } = await service.auth.admin.getUserById(id)
     if (!existing?.user) return fail(404, 'That user has no login.')
+    const authUser = existing.user as unknown as { app_metadata?: unknown; banned_until?: string | null; email?: string }
+    const { data: current } = await service.from('profiles').select('role').eq('id', id).maybeSingle()
+    const state = targetState(current?.role, authUser)
 
-    // The marker first: if the profile write then fails, they are merely let in as 'user' at worst
-    // (the column's default), never left half-promoted. An admin retries and sees the result.
-    const { error: markError } = await service.auth.admin.updateUserById(id, { app_metadata: { [ACCESS_KEY]: 'granted' } })
-    if (markError) {
-      logFailure('grant access', markError)
-      return fail(502, 'Couldn’t save the change. Nothing changed.')
+    const others = await countOtherActiveAdmins(service, id)
+    if (others === null) return fail(502, COULD_NOT_CHECK)
+    const plan = planRoleChange({ callerId, targetId: id, choice, target: state, otherActiveAdmins: others })
+    if (!plan.ok) return fail(plan.status, plan.error)
+
+    const setMarker = async () => {
+      const { error } = await service.auth.admin.updateUserById(id, { app_metadata: { [ACCESS_KEY]: plan.access } })
+      if (error) logFailure(plan.access === 'pending' ? 'set no access' : 'grant access', error)
+      return !error
     }
-    const { data: profile, error: profileError } = await service
-      .from('profiles')
-      .update({ role })
-      .eq('id', id)
-      .select('id, role')
-      .maybeSingle()
-    if (profileError || !profile || profile.role !== role) {
-      logFailure('set role', profileError)
-      return fail(500, 'Couldn’t save the role. Check the list, then try again.')
+    const setRole = async () => {
+      const { data: profile, error } = await service
+        .from('profiles')
+        .update({ role: plan.role })
+        .eq('id', id)
+        .select('id, role')
+        .maybeSingle()
+      if (error || !profile || profile.role !== plan.role) {
+        logFailure('set role', error)
+        return false
+      }
+      return true
     }
-    return NextResponse.json({ id, role: profile.role, pending: false })
+
+    if (plan.access === 'pending') {
+      // Taking access away: the marker first, so they are shut out even if the role write then fails.
+      if (!(await setMarker())) return fail(502, 'Couldn’t save the change. Nothing changed.')
+      if (!(await setRole())) return fail(500, 'They have no access now, but their role couldn’t be saved. Check the list, then try again.')
+    } else {
+      // Giving access: the role first, the marker last, so a failure leaves them waiting rather than let in.
+      if (!(await setRole())) return fail(500, 'Couldn’t save the role. Check the list, then try again.')
+      if (!(await setMarker())) return fail(502, 'The role was saved but they weren’t let in. Try again.')
+    }
+
+    await audit(service, {
+      action: 'role', actor_id: callerId, actor_email: callerEmail, target_id: id, target_email: authUser.email ?? null,
+      old_role: state.role, new_role: plan.role, old_access: accessOf(state.pending), new_access: plan.access, detail: null,
+    })
+    return NextResponse.json({ id, role: plan.role, pending: plan.access === 'pending' })
   }
 
   // ── Block / unblock ──
   if (typeof body.blocked !== 'boolean') return fail(400, 'Say whether to block or unblock.')
   const block = body.blocked
-  if (id === callerId) return fail(400, 'You can’t block or unblock your own account.')
 
   const { data: existing } = await service.auth.admin.getUserById(id)
   if (!existing?.user) return fail(404, 'That user has no login to block.')
+  const authUser = existing.user as unknown as { app_metadata?: unknown; banned_until?: string | null; email?: string }
+  const { data: current } = await service.from('profiles').select('role').eq('id', id).maybeSingle()
+  const state = targetState(current?.role, authUser)
+  const others = await countOtherActiveAdmins(service, id)
+  if (others === null) return fail(502, COULD_NOT_CHECK)
+  const plan = planBlock({ callerId, targetId: id, block, target: state, otherActiveAdmins: others })
+  if (!plan.ok) return fail(plan.status, plan.error)
 
   const { data: updated, error } = await service.auth.admin.updateUserById(id, { ban_duration: block ? BLOCK_DURATION : 'none' })
   const bannedUntil = updated?.user?.banned_until ?? null
@@ -316,5 +419,9 @@ export async function PATCH(request: Request) {
       ? 'Supabase didn’t block the login. Nothing changed — they can still sign in.'
       : 'Supabase didn’t unblock the login. Nothing changed — they still can’t sign in.')
   }
+  await audit(service, {
+    action: block ? 'block' : 'unblock', actor_id: callerId, actor_email: callerEmail, target_id: id, target_email: authUser.email ?? null,
+    old_role: state.role, new_role: state.role, old_access: accessOf(state.pending), new_access: accessOf(state.pending), detail: null,
+  })
   return NextResponse.json({ id, blocked: nowBlocked })
 }

@@ -1,5 +1,6 @@
 /**
- * profiles.role. Three tiers, and the middle one is NOT a junior admin:
+ * profiles.role. Four values; manager is NOT a junior admin:
+ *   viewer  — reads everything, changes nothing. The database refuses their writes (migration 009).
  *   user    — edits their own recorded times (and ownerless ones). Cannot delete times.
  *   manager — edits and deletes ANY recorded time. No /admin, no /config.
  *   admin   — everything a manager can do, plus /admin and /config.
@@ -8,7 +9,7 @@
  * managers because it looks like a permissions check is the mistake this comment exists to
  * prevent — see lib/permissions, which is where every one of these questions is answered.
  */
-export type UserRole = 'user' | 'manager' | 'admin'
+export type UserRole = 'viewer' | 'user' | 'manager' | 'admin'
 
 export interface Profile {
   id: string

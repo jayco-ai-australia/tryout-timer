@@ -9,7 +9,11 @@ import type { UserRole } from './types'
  * the app being broken rather than as permission being denied — so the rules live in one file,
  * are stated once, and every screen imports them rather than writing `role === '…'` inline.
  *
- * ── The three roles ────────────────────────────────────────────────────────────────────────
+ * ── The roles ──────────────────────────────────────────────────────────────────────────────
+ *   viewer  — reads everything and writes NOTHING. canWrite below is the one question for "may this
+ *             person change anything at all?"; every other function here is false for a viewer too.
+ *             The database enforces the same rule (migration 009, jmotion_can_write()), so a viewer
+ *             who calls Supabase directly is refused as well.
  *   user    — UPDATE only their own operation_times rows (collected_by = their id) or ownerless
  *             ones (collected_by is null). No DELETE.
  *   manager — UPDATE and DELETE any operation_times row.
@@ -27,6 +31,32 @@ import type { UserRole } from './types'
  * enforced in the drawer against `note.created_by === userId` directly, with no helper here to
  * import, precisely so nobody reaches for a role check when adding to it.
  */
+
+/** Shown wherever a write is refused to a viewer: the screens, the browser guard, the server routes. */
+export const VIEW_ONLY_MESSAGE = 'You have view-only access.'
+
+/**
+ * May this person change ANYTHING? Everyone but a viewer (and but someone whose role is unknown: an
+ * unknown role must never unlock a control). This is the single check the screens use to hide or
+ * disable a write; the finer rules below (who may edit WHICH time, who may delete) only apply on top
+ * of it.
+ */
+export function canWrite(role: UserRole | null): boolean {
+  return role !== null && role !== 'viewer'
+}
+
+/**
+ * Screens whose whole job is entering or changing data (collecting times, estimating, setting up the
+ * line). A viewer has nothing to do there: the nav hides them and the pages send a viewer to the
+ * dashboard. Everything else stays open to a viewer, read-only.
+ */
+export const WRITE_ONLY_SCREENS: readonly string[] = ['/collect', '/tryouts', '/estimate', '/setup']
+
+/** Only a viewer is turned away. An unknown role (still loading, or no profile) is not: the nav must not
+ * flicker while the role loads, and the database refuses someone with no profile anyway. */
+export function canOpenScreen(role: UserRole | null, path: string): boolean {
+  return role !== 'viewer' || !WRITE_ONLY_SCREENS.some((p) => path === p || path.startsWith(`${p}/`))
+}
 
 /** The viewer, as every rule below sees them. Nothing else about the profile matters. */
 export interface PermissionActor {
@@ -146,6 +176,7 @@ export function canRestoreJob(role: UserRole | null): boolean {
  * large slice of historical data permanently uncorrectable.
  */
 export function canEditTime(actor: PermissionActor, record: TimeOwnership): boolean {
+  if (!canWrite(actor.role)) return false
   if (canManageTimes(actor.role)) return true
   if (record.collected_by === null) return true
   return record.collected_by === actor.userId
@@ -197,6 +228,7 @@ export function timeEditBlockedReason(
   collectorName?: string | null
 ): string | null {
   if (canEditTime(actor, record)) return null
+  if (actor.role === 'viewer') return VIEW_ONLY_MESSAGE
   return collectorName
     ? `Collected by ${collectorName} — only they or a manager can change this.`
     : 'Collected by someone else — only they or a manager can change this.'
@@ -210,6 +242,7 @@ export function promoteBlockedReason(
   names?: { promoted?: string | null; current?: string | null }
 ): string | null {
   if (canPromoteTime(actor, promotedRecord, currentRecord)) return null
+  if (actor.role === 'viewer') return VIEW_ONLY_MESSAGE
 
   if (!canEditTime(actor, promotedRecord)) {
     return timeEditBlockedReason(actor, promotedRecord, names?.promoted)

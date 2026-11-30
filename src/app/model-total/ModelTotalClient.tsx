@@ -24,6 +24,7 @@ import OperationTimesDrawer from '@/components/OperationTimesDrawer'
 import BreakdownTable, { NotYetTimedTable } from './BreakdownTable'
 import { buildBreakdownTree, treeRollup, untimedCount, type HierarchySection, type JobNode, type MissingOpRow, type Rollup, type SectionNode } from './breakdownTree'
 import CopyToModelsPanel, { type CopyJob } from './CopyToModelsPanel'
+import { VIEW_ONLY_MESSAGE, canWrite } from '@/lib/permissions'
 import type { Product, ProductionLine, UserRole } from '@/lib/types'
 
 interface Props {
@@ -293,6 +294,8 @@ function SheetGroupHead({ level, name, r }: { level: 'line' | 'team'; name: stri
 }
 
 export default function ModelTotalClient({ lines, userId, role }: Props) {
+  // A viewer reads this screen and changes nothing here: no Add Time, no unlink, no copy (lib/permissions).
+  const writer = canWrite(role)
   const supabase = useMemo(() => createClient(), [])
 
   const [lineId, setLineId] = usePersistedFilter('modelTotal.lineId', '')
@@ -1317,9 +1320,10 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
           type="button"
           className="btn-ghost"
           style={{ marginLeft: 'auto' }}
-          disabled={!productId || copyTargets.length === 0}
+          disabled={!writer || !productId || copyTargets.length === 0}
           title={
-            !productId ? 'Select a model first'
+            !writer ? VIEW_ONLY_MESSAGE
+            : !productId ? 'Select a model first'
               : copyTargets.length === 0 ? 'There are no other models on this line to copy to'
                 : `Copy this model's jobs and recorded times onto other models on this line`
           }
@@ -1605,10 +1609,10 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
                 onToggleJob={toggleJob}
                 operatorLabelFor={operatorLabelFor}
                 copiedSourceByOperation={copiedSourceByOperation}
-                onAddTime={openAddTime}
+                onAddTime={writer ? openAddTime : undefined}
                 onEditTimes={(operationId, operationName) => setEditTimesTarget({ operationId, operationName })}
-                onUnlinkJob={unlinkJob}
-                onUnlinkOperation={unlinkOperation}
+                onUnlinkJob={writer ? unlinkJob : undefined}
+                onUnlinkOperation={writer ? unlinkOperation : undefined}
               />
 
               {/* ── Not yet timed ────────────────────────────────────────
@@ -1626,7 +1630,7 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
               {gapTree.length === 0 ? (
                 <p style={EMPTY}>Nothing left to time — every operation that applies to this model has a recorded time.</p>
               ) : (
-                <NotYetTimedTable lines={gapTree} showLineHeadings={gapTree.length > 1 || labourSource === 'all'} onAddTime={openAddTime} />
+                <NotYetTimedTable lines={gapTree} showLineHeadings={gapTree.length > 1 || labourSource === 'all'} onAddTime={writer ? openAddTime : undefined} />
               )}
             </>
           )}

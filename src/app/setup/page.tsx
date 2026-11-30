@@ -19,6 +19,9 @@ export default async function SetupPage({ searchParams }: {
   // delete controls (admin-only), not to gate the page itself.
   const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
   const role = (profile?.role ?? 'user') as UserRole
+  // Setup writes the line's structure: a viewer is sent to the dashboard (Line Config shows the same
+  // structure read-only).
+  if (role === 'viewer') redirect('/dashboard')
 
   const { data: lines } = await supabase.from('production_lines').select('*').order('name')
 

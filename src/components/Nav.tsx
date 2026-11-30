@@ -4,7 +4,8 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { canAccessAdminArea } from '@/lib/permissions'
+import { canAccessAdminArea, canOpenScreen } from '@/lib/permissions'
+import { setKnownRole } from '@/lib/viewerMode'
 import AddTimeDrawer from '@/components/AddTimeDrawer'
 import type { UserRole } from '@/lib/types'
 
@@ -103,7 +104,11 @@ export default function Nav() {
         .select('role')
         .eq('id', user.id)
         .single()
-      if (data) setRole(data.role as UserRole)
+      if (data) {
+        setRole(data.role as UserRole)
+        // The screens that were not handed a role by their page read it from here (lib/viewerMode).
+        setKnownRole(data.role as UserRole)
+      }
     })
   }, [])
 
@@ -204,7 +209,10 @@ export default function Nav() {
   // re-check. Hiding a link is not a permission; these are gated in all three places.
   const isAdmin = canAccessAdminArea(role)
 
-  const groups: NavGroup[] = [
+  // A viewer sees everything but changes nothing: no Add Time, and none of the screens that only collect.
+  const writer = role !== 'viewer'
+
+  const allGroups: NavGroup[] = [
     {
       key: 'collecting',
       heading: 'Collecting',
@@ -258,6 +266,10 @@ export default function Nav() {
     },
   ]
 
+  const groups = allGroups
+    .map((g) => ({ ...g, items: g.items.filter((i) => canOpenScreen(role, i.href)) }))
+    .filter((g) => g.items.length > 0)
+
   const flyoutGroup = flyout ? groups.find((g) => g.key === flyout.key) ?? null : null
 
   function itemLink({ href, label, icon }: NavItem) {
@@ -295,15 +307,17 @@ export default function Nav() {
           <StopwatchIcon />
           J-Motion
         </Link>
-        <button
-          type="button"
-          className="nav-add-time"
-          style={{ marginLeft: 'auto' }}
-          onClick={openAddTime}
-          title="Enter a time collected on paper"
-        >
-          <span aria-hidden="true">+</span> Add Time
-        </button>
+        {writer && (
+          <button
+            type="button"
+            className="nav-add-time"
+            style={{ marginLeft: 'auto' }}
+            onClick={openAddTime}
+            title="Enter a time collected on paper"
+          >
+            <span aria-hidden="true">+</span> Add Time
+          </button>
+        )}
       </div>
 
       <div className="nav-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />
@@ -345,17 +359,19 @@ export default function Nav() {
           {/* EXPANDED: labelled links under group headings. Fixed width; clipped and faded out
               while the rail shows, never reflowed. */}
           <div className="nav-full" aria-hidden={railActive || undefined}>
-            <div className="nav-sidebar-action">
-              <button
-                type="button"
-                className="nav-add-time"
-                onClick={openAddTime}
-                title="Enter a time collected on paper"
-                tabIndex={railActive ? -1 : undefined}
-              >
-                <span aria-hidden="true">+</span> Add Time
-              </button>
-            </div>
+            {writer && (
+              <div className="nav-sidebar-action">
+                <button
+                  type="button"
+                  className="nav-add-time"
+                  onClick={openAddTime}
+                  title="Enter a time collected on paper"
+                  tabIndex={railActive ? -1 : undefined}
+                >
+                  <span aria-hidden="true">+</span> Add Time
+                </button>
+              </div>
+            )}
             <div className="nav-groups">
               {groups.map((group) => (
                 <div key={group.key} className="nav-group">
@@ -376,16 +392,18 @@ export default function Nav() {
 
           {/* RAIL: one icon per group, each opening a flyout. Desktop only (CSS). */}
           <div className="nav-rail" aria-hidden={!railActive || undefined}>
-            <button
-              type="button"
-              className="nav-rail-btn nav-rail-add"
-              onClick={openAddTime}
-              title="Add Time — enter a time collected on paper"
-              aria-label="Add Time"
-              tabIndex={railActive ? undefined : -1}
-            >
-              <PlusIcon />
-            </button>
+            {writer && (
+              <button
+                type="button"
+                className="nav-rail-btn nav-rail-add"
+                onClick={openAddTime}
+                title="Add Time — enter a time collected on paper"
+                aria-label="Add Time"
+                tabIndex={railActive ? undefined : -1}
+              >
+                <PlusIcon />
+              </button>
+            )}
             <div className="nav-rail-groups">
               {groups.map((group) => {
                 const active = group.items.some((i) => isActive(i.href))
@@ -452,7 +470,7 @@ export default function Nav() {
         </div>
       )}
 
-      {addTimeOpen && <AddTimeDrawer onDone={() => setAddTimeOpen(false)} />}
+      {writer && addTimeOpen && <AddTimeDrawer onDone={() => setAddTimeOpen(false)} />}
     </nav>
   )
 }

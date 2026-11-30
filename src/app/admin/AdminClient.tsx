@@ -6,16 +6,8 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import { TimeExclusionBadges } from '@/components/HiddenTimeBadge'
 import { fmtDate, fmtMinutes } from '@/lib/format'
 import { deleteOperationTime } from '@/lib/operationTimes'
+import { ROLES, ROLE_CHOICES, ROLE_HINTS, ROLE_LABELS, isRole, type RoleChoice } from '@/lib/roles'
 import type { ChangeRequestStatus, OperatorChangeRequest, Profile, OperationTimeWithRelations, UserRole } from '@/lib/types'
-
-/** The role picker's options, in ascending authority. Labels are what an admin reads; the
- * values are the column's own. Typed as UserRole so widening the union surfaces here rather
- * than leaving a role nobody can be assigned. */
-const ROLE_OPTIONS: { value: UserRole; label: string; hint: string }[] = [
-  { value: 'user', label: 'User', hint: 'Edits their own recorded times. Cannot delete times.' },
-  { value: 'manager', label: 'Manager', hint: 'Edits and deletes any recorded time. No Admin or Config access.' },
-  { value: 'admin', label: 'Admin', hint: 'Everything a manager can do, plus Admin and Config.' },
-]
 
 /** A profile plus what lives in Auth (email, whether sign-in is blocked, and whether they signed in but
  * have no role yet), read server-side in page.tsx. */
@@ -56,23 +48,27 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
 
   /** Through app/admin/users/route.ts (PATCH), which sets the role and, for someone who signed in but
    * had no access yet, lets them in: the "no access yet" marker can only be cleared with the service key. */
-  async function handleRoleChange(userId: string, newRole: UserRole) {
+  async function handleRoleChange(userId: string, choice: RoleChoice) {
     setUserMessage(null)
     const name = profiles.find((p) => p.id === userId)?.full_name ?? 'The user'
     try {
       const res = await fetch(USERS_ROUTE_URL, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: userId, role: newRole }),
+        body: JSON.stringify({ id: userId, role: choice }),
       })
       const json = await res.json().catch(() => null)
       if (!res.ok) {
         setUserMessage({ kind: 'error', text: json?.error ?? 'Something went wrong. The role wasn’t changed.' })
         return
       }
-      const wasPending = profiles.find((p) => p.id === userId)?.pending
-      setProfiles((prev) => prev.map((p) => p.id === userId ? { ...p, role: newRole, pending: false } : p))
-      if (wasPending) setUserMessage({ kind: 'done', text: `${name} now has access to J-Motion.` })
+      // What the server saved, not what was asked for: "No access" comes back as role 'user' + pending.
+      const saved: { role: UserRole; pending: boolean } = { role: json.role, pending: json.pending }
+      setProfiles((prev) => prev.map((p) => p.id === userId ? { ...p, role: saved.role, pending: saved.pending } : p))
+      setUserMessage({
+        kind: 'done',
+        text: saved.pending ? `${name} now has no access to J-Motion.` : `${name} is now ${ROLE_LABELS[saved.role]}.`,
+      })
     } catch {
       setUserMessage({ kind: 'error', text: 'Couldn’t reach the server. The role wasn’t changed.' })
     }
@@ -228,13 +224,15 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
                     <select
                       className="select"
                       style={{ minWidth: 0, padding: '4px 8px', fontSize: 12 }}
-                      value={profile.pending ? '' : profile.role}
-                      title={profile.pending ? 'No access yet. Choose a role to let them in.' : ROLE_OPTIONS.find((r) => r.value === profile.role)?.hint}
-                      onChange={(e) => handleRoleChange(profile.id, e.target.value as UserRole)}
+                      value={profile.pending ? 'none' : profile.role}
+                      disabled={profile.id === currentUserId}
+                      title={profile.id === currentUserId
+                        ? 'You can’t change your own role. Ask another admin.'
+                        : ROLE_HINTS[profile.pending ? 'none' : profile.role]}
+                      onChange={(e) => handleRoleChange(profile.id, e.target.value as RoleChoice)}
                     >
-                      {profile.pending && <option value="" disabled>Choose a role…</option>}
-                      {ROLE_OPTIONS.map((r) => (
-                        <option key={r.value} value={r.value} title={r.hint}>{r.label}</option>
+                      {ROLE_CHOICES.map((c) => (
+                        <option key={c} value={c} title={ROLE_HINTS[c]}>{ROLE_LABELS[c]}</option>
                       ))}
                     </select>
                   </td>
@@ -444,10 +442,10 @@ function AddUserForm({ lines, onCreated, onClose }: {
         </div>
         <div>
           <label className="label" htmlFor="nu-role">Role</label>
-          <select id="nu-role" className="select" style={{ width: '100%' }} value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
-            {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+          <select id="nu-role" className="select" style={{ width: '100%' }} value={role} onChange={(e) => { if (isRole(e.target.value)) setRole(e.target.value) }}>
+            {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
           </select>
-          <p style={{ fontSize: 12, margin: '4px 0 0', color: 'var(--text-muted)' }}>{ROLE_OPTIONS.find((r) => r.value === role)?.hint}</p>
+          <p style={{ fontSize: 12, margin: '4px 0 0', color: 'var(--text-muted)' }}>{ROLE_HINTS[role]}</p>
         </div>
         <div>
           <label className="label" htmlFor="nu-line">Production line</label>

@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { BASE_PATH } from '@/lib/base-path'
 import { isPendingMetadata } from '@/lib/sso-gate'
 import { createClient } from '@/lib/supabase/server'
+import CheckAgain from './CheckAgain'
 
 export const metadata: Metadata = {
   title: 'No access yet · J-Motion',
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
 
 // Where someone lands after signing in through login.jayco.ai for the first time: no role yet, so nothing
 // to open until an admin gives them one (Admin > Users). The middleware sends them here; once a role is
-// set, "Check again" (or any link) gets them in.
+// set, "Check again" (it refreshes their session, then reloads) gets them in.
 export default async function PendingPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -36,10 +37,8 @@ export default async function PendingPage() {
             <p style={{ margin: 0 }}>You don’t have access to J-Motion yet. An administrator will add you.</p>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 22 }}>
-            {/* Plain anchors with the base path: a full page load, so the middleware re-reads the person's access. */}
-            <a href={`${BASE_PATH}/dashboard`} className="btn-primary" style={{ justifyContent: 'center', textDecoration: 'none' }}>
-              Check again
-            </a>
+            {/* Refreshes the session, then a full page load, so the middleware re-reads the person's access. */}
+            <CheckAgain />
             <a href={`${BASE_PATH}/logout`} className="btn-ghost" style={{ justifyContent: 'center', textDecoration: 'none' }}>
               Sign out
             </a>

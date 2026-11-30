@@ -10,7 +10,7 @@ import { countsTowardLabour } from '@/lib/operationTimes'
 import { fmtDateTime, fmtMinutes, plural } from '@/lib/format'
 import { fetchOperators, operatorsForLine, type OperatorOption } from '@/lib/operators'
 import {
-  canDeleteTime, canEditTime, canPromoteTime, promoteBlockedReason, timeEditBlockedReason,
+  VIEW_ONLY_MESSAGE, canDeleteTime, canEditTime, canPromoteTime, canWrite, promoteBlockedReason, timeEditBlockedReason,
   type PermissionActor,
 } from '@/lib/permissions'
 import {
@@ -421,6 +421,8 @@ export default function OperationTimesDrawer({
     : null
   /** Delete is manager/admin only, and takes no record — no ownership case changes the answer. */
   const canDelete = canDeleteTime(actor)
+  // A viewer opens this to READ the runs behind a figure: no notes, no save (lib/permissions canWrite).
+  const writer = canWrite(role)
   // "All models" updates the existing record, so it needs write access to it. Without that the
   // only route open is the split, which writes a new record of the viewer's own.
   const effectiveScope: SaveScope = !isMultiModel ? 'all' : canEdit ? scope : 'this'
@@ -797,7 +799,7 @@ export default function OperationTimesDrawer({
                             {/* RLS restricts update/delete to the note's own author, so somebody
                                 else's note shows without controls rather than offering buttons
                                 that would fail on save. */}
-                            {ownNote ? (
+                            {ownNote && writer ? (
                               <>
                                 <button type="button" style={LINK_BTN} disabled={noteBusy} onClick={() => { setEditingNoteId(note.id); setNoteDraft(note.content) }}>
                                   Edit
@@ -816,17 +818,21 @@ export default function OperationTimesDrawer({
                   )
                 })}
 
-                <textarea
-                  className="input"
-                  rows={2}
-                  placeholder="Add a note…"
-                  value={newNote}
-                  disabled={noteBusy}
-                  onChange={(e) => setNewNote(e.target.value)}
-                />
-                <button type="button" className="btn-ghost" style={{ ...SMALL_BTN, alignSelf: 'flex-start' }} disabled={noteBusy || !newNote.trim()} onClick={runAddNote}>
-                  {noteBusy ? 'Adding…' : 'Add note'}
-                </button>
+                {writer && (
+                  <>
+                    <textarea
+                      className="input"
+                      rows={2}
+                      placeholder="Add a note…"
+                      value={newNote}
+                      disabled={noteBusy}
+                      onChange={(e) => setNewNote(e.target.value)}
+                    />
+                    <button type="button" className="btn-ghost" style={{ ...SMALL_BTN, alignSelf: 'flex-start' }} disabled={noteBusy || !newNote.trim()} onClick={runAddNote}>
+                      {noteBusy ? 'Adding…' : 'Add note'}
+                    </button>
+                  </>
+                )}
               </div>
 
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: 12 }}>
@@ -842,7 +848,7 @@ export default function OperationTimesDrawer({
                     {saving ? 'Working…' : `Make this ${thisModelName}’s current time`}
                   </button>
                 ) : (
-                  <button type="button" className="btn-primary" style={SMALL_BTN} disabled={saving} onClick={requestSave}>
+                  <button type="button" className="btn-primary" style={SMALL_BTN} disabled={saving || !writer} title={writer ? undefined : VIEW_ONLY_MESSAGE} onClick={requestSave}>
                     {saving ? 'Saving…' : effectiveScope === 'this' && isMultiModel ? `Save for ${thisModelName} only` : 'Save'}
                   </button>
                 )}

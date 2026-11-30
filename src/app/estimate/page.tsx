@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import Nav from '@/components/Nav'
+import { keepViewersOut } from '@/lib/supabase/access'
 import EstimateClient, { type EstimateTarget } from './EstimateClient'
 import { fetchAllRows } from '@/lib/supabaseRead'
 import type { ProductionLine } from '@/lib/types'
@@ -21,6 +22,7 @@ export default async function EstimatePage({ searchParams }: {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  await keepViewersOut(supabase, user.id) // estimating is writing: a viewer has nothing to do here
 
   const lines = await fetchAllRows<ProductionLine>(
     () => supabase.from('production_lines').select('*').order('name'),

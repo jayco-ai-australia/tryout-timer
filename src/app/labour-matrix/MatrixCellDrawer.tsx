@@ -9,6 +9,7 @@ import OperationTimesDrawer from '@/components/OperationTimesDrawer'
 import { fmtMinutes, plural } from '@/lib/format'
 import { linkOperationsToModels } from '@/lib/modelOperations'
 import { jobCompleteness } from '@/lib/operationTimes'
+import { canWrite } from '@/lib/permissions'
 import { fetchAllRows, type RangeableQuery } from '@/lib/supabaseRead'
 import type { Operation, Product, UserRole } from '@/lib/types'
 
@@ -246,6 +247,8 @@ export default function MatrixCellDrawer({
   }
 
   const headerModel = `${product.model}`
+  // A viewer reads the cell: no apply / unapply, no entering times, no per-job model panel (lib/permissions).
+  const writer = canWrite(role)
 
   return (
     <>
@@ -373,7 +376,7 @@ export default function MatrixCellDrawer({
                     {' '}— {linkedHere.length} of {plural(operations.length, 'operation')} linked
                   </span>
                 </span>
-                {jobApplies ? (
+                {writer && (jobApplies ? (
                   <button
                     type="button"
                     className="btn-ghost"
@@ -397,29 +400,31 @@ export default function MatrixCellDrawer({
                   >
                     {operations.length === 0 ? 'Add operations & apply' : 'Apply to this model'}
                   </button>
-                )}
+                ))}
               </div>
 
               {/* ── Operations: applies, and the current figure ─────────────────────── */}
               <div>
                 <div className="lm-cell-sect">
                   <span>Operations</span>
-                  <span style={{ display: 'flex', gap: 10 }}>
-                    <button
-                      type="button" className="lm-models-action" disabled={busy}
-                      title="Enter or correct minutes for this job against this model — the app’s one add-a-time flow, pre-filled"
-                      onClick={() => setAddTimeOpen(true)}
-                    >
-                      Enter times
-                    </button>
-                    <button
-                      type="button" className="lm-models-action" disabled={busy}
-                      title="Every model this job applies to — the per-job model panel from Setup"
-                      onClick={() => setModelsOpen(true)}
-                    >
-                      All models…
-                    </button>
-                  </span>
+                  {writer && (
+                    <span style={{ display: 'flex', gap: 10 }}>
+                      <button
+                        type="button" className="lm-models-action" disabled={busy}
+                        title="Enter or correct minutes for this job against this model — the app’s one add-a-time flow, pre-filled"
+                        onClick={() => setAddTimeOpen(true)}
+                      >
+                        Enter times
+                      </button>
+                      <button
+                        type="button" className="lm-models-action" disabled={busy}
+                        title="Every model this job applies to — the per-job model panel from Setup"
+                        onClick={() => setModelsOpen(true)}
+                      >
+                        All models…
+                      </button>
+                    </span>
+                  )}
                 </div>
 
                 {opsLoading ? (
@@ -453,7 +458,7 @@ export default function MatrixCellDrawer({
                                 <input
                                   type="checkbox"
                                   checked={linked}
-                                  disabled={busy}
+                                  disabled={busy || !writer}
                                   onChange={() => {
                                     if (linked) setUnlinkTarget({ operationIds: [op.id], operationName: op.name })
                                     else void link([op.id], `“${op.name}”`)
@@ -465,7 +470,7 @@ export default function MatrixCellDrawer({
                                 {minutes !== null
                                   ? <span className="lm-cell-fig lm-cell-fig-timed">{fmtMinutes(minutes)}m</span>
                                   : linked && <span className="lm-cell-tag lm-cell-tag-none">not yet timed</span>}
-                                {(linked || minutes !== null) && <button
+                                {(minutes !== null || (linked && writer)) && <button
                                   type="button"
                                   className="lm-models-action"
                                   disabled={busy}
@@ -477,7 +482,7 @@ export default function MatrixCellDrawer({
                                     else setEditTimesFor({ id: op.id, name: op.name })
                                   }}
                                 >
-                                  {minutes === null ? 'Add time' : 'Edit'}
+                                  {minutes === null ? 'Add time' : writer ? 'Edit' : 'View'}
                                 </button>}
                               </span>
                             </div>

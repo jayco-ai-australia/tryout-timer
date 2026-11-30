@@ -1,5 +1,7 @@
 'use client'
 
+import { VIEW_ONLY_MESSAGE } from '@/lib/permissions'
+import { useViewOnly } from '@/lib/viewerMode'
 import SelectAllControl from '@/components/SelectAllControl'
 import { useEffect, useMemo, useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -120,6 +122,8 @@ export default function BulkModelLinkDrawer({
 }) {
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
+  // A viewer opens this to SEE which models a job applies to; the button that writes is not offered.
+  const viewOnly = useViewOnly()
   // Starts empty by design — this is a pending choice, not the current link state of any one
   // operation (the selected operations generally don't agree on one).
   const jobMode = !!jobLinkCounts
@@ -387,8 +391,9 @@ export default function BulkModelLinkDrawer({
       </div>
 
       <div style={{ borderTop: '1px solid var(--border)', padding: '12px 20px', display: 'flex', gap: 10, justifyContent: 'flex-end', alignItems: 'center', flexShrink: 0, background: 'var(--surface)' }}>
+        {viewOnly && <span style={{ marginRight: 'auto', fontSize: 12, color: 'var(--text-muted)' }}>{VIEW_ONLY_MESSAGE}</span>}
         <button type="button" className="btn-ghost" onClick={onClose}>Close</button>
-        <button
+        {!viewOnly && <button
           type="button"
           className="btn-primary"
           disabled={applying || modelCount === 0 || opCount === 0}
@@ -398,7 +403,7 @@ export default function BulkModelLinkDrawer({
           onClick={() => setConfirming(true)}
         >
           {applying ? 'Applying…' : effectiveMode === 'add' ? `Link to ${plural(opCount, 'operation')}` : `Replace on ${plural(opCount, 'operation')}`}
-        </button>
+        </button>}
       </div>
 
       {confirming && (
