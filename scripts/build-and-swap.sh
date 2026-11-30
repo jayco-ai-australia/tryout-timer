@@ -14,8 +14,9 @@
 #   1. Build into .next-build.        Fails → exit 1. .next and the running app are untouched.
 #   2. .next → .next-prev, .next-build → .next, pm2 restart j-motion — back to back.
 #   3. Check the restart took: PM2 says online with a start time after the swap, AND the app
-#      answers /jmotion/login with 200 AND the webpack chunk that page names also comes back 200
-#      (proof it is serving the NEW build — the old process would name a chunk that's gone).
+#      answers /jmotion/healthz with 200 (no header, no session needed; a build from before login.jayco.ai
+#      has no /healthz, so /jmotion/login is tried too) AND the webpack chunk that page names also comes
+#      back 200 (proof it is serving the NEW build — the old process would name a chunk that's gone).
 #   4. Check fails → swap .next-prev back, restart again, exit 1. Loudly, either way.
 #
 # .next-prev is kept until the next run, so a manual rollback is the same two moves plus a restart:
@@ -91,13 +92,17 @@ healthy_since() {
         } catch { console.log("unreadable") }
       })' "$PM2_NAME" "$since_ms")"
     if [ "$pm2_state" = "ok" ]; then
-      local html chunk code
-      html="$(curl -s --max-time 5 "$BASE_URL/login" || true)"
-      chunk="$(printf '%s' "$html" | grep -o '/jmotion/_next/static/chunks/webpack-[^"]*\.js' | head -1 || true)"
-      if [ -n "$chunk" ]; then
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://[::1]:${PORT}${chunk}" || true)"
-        [ "$code" = "200" ] && return 0
-      fi
+      local html chunk code page
+      # /healthz is public (middleware lets it through without the X-Jayco-User-Email header). /login is
+      # the same kind of page on a build from before the login.jayco.ai change, which has no /healthz.
+      for page in healthz login; do
+        html="$(curl -s --max-time 5 "$BASE_URL/$page" || true)"
+        chunk="$(printf '%s' "$html" | grep -o '/jmotion/_next/static/chunks/webpack-[^"]*\.js' | head -1 || true)"
+        if [ -n "$chunk" ]; then
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://[::1]:${PORT}${chunk}" || true)"
+          [ "$code" = "200" ] && return 0
+        fi
+      done
     fi
     sleep 0.5
   done
@@ -115,7 +120,7 @@ pm2 restart "$PM2_NAME" >/dev/null || RESTART_FAILED=1
 
 # ── 3. Did it take? ───────────────────────────────────────────────────────────────────────────
 if [ -z "${RESTART_FAILED:-}" ] && healthy_since "$SWAP_MS"; then
-  say "Deployed build $NEW_BUILD_ID — PM2 online, $BASE_URL/login and its chunks answering. Previous build kept in .next-prev."
+  say "Deployed build $NEW_BUILD_ID — PM2 online, $BASE_URL/healthz and its chunks answering. Previous build kept in .next-prev."
   exit 0
 fi
 

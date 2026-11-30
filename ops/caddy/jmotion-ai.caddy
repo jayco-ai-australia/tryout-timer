@@ -1,0 +1,57 @@
+# jmotion.jayco.ai -> J-Motion (Next.js, pm2 "j-motion" on [::1]:3001, basePath /jmotion), behind login.jayco.ai (forward_auth).
+# PROPOSAL: install as /opt/homebrew/etc/caddy.d/jmotion-ai.caddy at cutover (docs/LOGIN.md, deploy step 1).
+# HAND-MANAGED (like rd-ai.caddy); caddy-domains.py only generates *.jayco.com.au sites. Not installed by anything in this repo.
+#
+# DNS: internal single-name zone jmotion.jayco.ai, A 192.168.1.200 (AD DNS on JAYCOAD1, added by Tyson as admintd).
+# HTTPS: the root front door hands https://*.jayco.ai (wildcard certificate) to :8081 here. No front-door change needed.
+#
+# Order inside route { } is explicit and must stay this way:
+#   1. strip any X-Jayco-User-* header the visitor sent (nobody can claim to be somebody)
+#   2. forward_auth: ask login.jayco.ai /check. Signed in: 200 and the three identity headers are copied onto the request.
+#      Not signed in: the answer (302 to login.jayco.ai/start, or 401 for non-browser requests) goes straight back to the visitor.
+#   3. only then proxy to the app, which listens on the loopback address only and trusts X-Jayco-User-Email.
+# forward_auth calls the inner Caddy itself on 127.0.0.1:8081 as Host login.jayco.ai. The inner Caddy accepts PROXY protocol
+# only from 127.0.0.1, so the call says so (proxy_protocol v2).
+#
+# UPSTREAM IS [::1]:3001, NOT 127.0.0.1:3001: AnythingLLM already listens on 127.0.0.1:3001, so J-Motion binds the IPv6
+# loopback (ecosystem.config.js: -H ::1). Proxying to 127.0.0.1:3001 would put AnythingLLM behind this gate.
+#
+# ALSO, in the main Caddyfile (/opt/homebrew/etc/Caddyfile, the same cutover reload): the old IP-path block
+#     handle /jmotion* {
+#         reverse_proxy localhost:3001
+#     }
+# becomes
+#     handle /jmotion* {
+#         redir https://jmotion.jayco.ai{uri} 302
+#     }
+# (like the /productdev* block). Without this change the IP path would reach the app with no X-Jayco-User-Email
+# header, and the app (which only answers requests that came through the gate) would redirect back to the gated address.
+http://jmotion.jayco.ai:8081 {
+    encode gzip
+    redir / /jmotion 302
+
+    route {
+        request_header -X-Jayco-User-Email
+        request_header -X-Jayco-User-Name
+        request_header -X-Jayco-User-Oid
+
+        forward_auth 127.0.0.1:8081 {
+            uri /check
+            header_up Host login.jayco.ai
+            header_up X-Jayco-Orig-Host {host}
+            copy_headers X-Jayco-User-Email X-Jayco-User-Name X-Jayco-User-Oid
+            transport http {
+                proxy_protocol v2
+            }
+        }
+
+        reverse_proxy [::1]:3001 {
+            header_up X-Forwarded-Proto https
+        }
+    }
+}
+
+# Plain HTTP: the front door hands every plain-HTTP name to :8082. Send people to the HTTPS address.
+http://jmotion.jayco.ai:8082 {
+    redir https://jmotion.jayco.ai{uri} 308
+}
