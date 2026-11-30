@@ -4,6 +4,8 @@ import { redirect } from 'next/navigation'
 import Nav from '@/components/Nav'
 import AdminClient, { type AdminUser } from './AdminClient'
 import { canAccessAdminArea } from '@/lib/permissions'
+import { readSyncStatus, type DatasetSyncStatus } from '@/lib/syncStatus'
+import SyncStatusPanel from './SyncStatusPanel'
 import type { Profile, OperationTimeWithRelations, OperatorChangeRequest, UserRole } from '@/lib/types'
 
 export default async function AdminPage() {
@@ -41,6 +43,17 @@ export default async function AdminPage() {
     service.auth.admin.listUsers({ perPage: 1000 }),
   ])
 
+  // The data-sync panel. Its own try so a sync_runs read error shows in the panel rather than
+  // taking the rest of Admin down with it.
+  const syncNow = Date.now()
+  let syncStatuses: DatasetSyncStatus[] | null = null
+  let syncError: string | null = null
+  try {
+    syncStatuses = await readSyncStatus(service, syncNow)
+  } catch {
+    syncError = 'Couldn’t read sync_runs, so the sync status is unknown.'
+  }
+
   const authById = new Map((authUsers?.users ?? []).map((u) => [u.id, u]))
   const lineById = new Map(((lines ?? []) as { id: string; name: string }[]).map((l) => [l.id, l]))
   const now = Date.now()
@@ -60,6 +73,7 @@ export default async function AdminPage() {
         lines={(lines ?? []) as { id: string; name: string }[]}
         records={(records ?? []) as unknown as OperationTimeWithRelations[]}
         requests={(requests ?? []) as unknown as OperatorChangeRequest[]}
+        syncPanel={<SyncStatusPanel statuses={syncStatuses} error={syncError} now={syncNow} />}
       />
     </div>
   )

@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { canAccessAdminArea } from '@/lib/permissions'
 import AddTimeDrawer from '@/components/AddTimeDrawer'
+import SyncStatusBanner from '@/components/SyncStatusBanner'
 import type { UserRole } from '@/lib/types'
 
 /**
@@ -278,6 +279,7 @@ export default function Nav() {
   }
 
   return (
+    <>
     <nav className={'nav' + (open ? ' nav-open' : '')} aria-label="Main">
       {/* Narrow screens' bar. Hidden by CSS while docked. */}
       <div className="nav-topbar">
@@ -455,6 +457,11 @@ export default function Nav() {
 
       {addTimeOpen && <AddTimeDrawer onDone={() => setAddTimeOpen(false)} />}
     </nav>
+    {/* Outside <nav> so it flows at the top of the content (the sidebar is fixed; on narrow
+        screens it sits under the sticky bar). Renders nothing unless a dataset's last successful
+        sync is over 72 hours old (or it has never succeeded). */}
+    <SyncStatusBanner isAdmin={isAdmin} />
+    </>
   )
 }
 
