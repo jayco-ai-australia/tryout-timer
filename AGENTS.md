@@ -55,7 +55,8 @@ When you add or change permissions:
 1. Enforce them in the database with RLS policies, not only by hiding buttons. A new table needs RLS on and the four `zz_access_*` policies (re-run the loop in 009) so it is covered. Hiding a button is fine as well, but it is never the only check.
 2. Route handlers and server code must check the signed-in user's rights again before writing.
 3. Keep "no access by default" for new people.
-4. A SECURITY DEFINER function skips RLS: give it an explicit check on `jmotion_can_write()` or revoke EXECUTE from `authenticated`.
+4. A SECURITY DEFINER function skips RLS, and Supabase grants EXECUTE on new functions to `anon` and `authenticated`: give it an explicit check on `jmotion_can_write()` or revoke EXECUTE from `public`, `anon` and `authenticated` (009 does this for every existing one). Policies with no `TO` clause apply to `anon` too (the public key): the `zz_access_*` policies are written that way on purpose.
+5. A new table must have RLS ON. A table with RLS off is open to anyone holding the anon key.
 
 ## Database changes
 - Write each change as a new SQL file: `supabase/migrations/NNN_short_name.sql` (next number after the highest one there).

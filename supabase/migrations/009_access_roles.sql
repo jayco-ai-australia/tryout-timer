@@ -18,8 +18,8 @@
 --        jmotion_has_access()  false when pending, blocked (banned), or no profile / role
 --        jmotion_can_write()   has access AND role <> 'viewer'
 --        jmotion_is_admin()    has access AND role = 'admin'
---   c) for EVERY table in schema public that has RLS on, RESTRICTIVE policies (they AND with the
---      existing ones, so nothing existing is loosened):
+--   c) for EVERY table in schema public that has RLS on, RESTRICTIVE policies, for ALL roles (anon too).
+--      They AND with the existing ones, so nothing existing is loosened:
 --        zz_access_select   needs jmotion_has_access()
 --        zz_access_insert / zz_access_update / zz_access_delete   need jmotion_can_write()
 --      profiles is the one difference: anyone with access may still update THEIR OWN row (their
@@ -31,15 +31,20 @@
 --   e) role_audit: who changed whose role or access, when (written by the server with the service
 --      key; admins can read it).
 --
---   f) the three bulk-import functions from migration 004 (SECURITY DEFINER, so they skip RLS) are
---      made callable by the server key only; the app does not use them.
---
--- Tables with RLS switched OFF are NOT touched (a notice names them, and the last query lists
--- them): with RLS off they are open to the API for every key holder. Decide those separately.
+--   f) every SECURITY DEFINER function in public (they skip RLS, e.g. the import_* functions) loses
+--      EXECUTE for public, anon and authenticated and keeps it for service_role. Trigger functions
+--      (handle_new_user) and the jmotion_* helpers are left alone. One notice per function.
+--   g) every public table with RLS OFF gets RLS switched ON (one notice per table), so the public anon
+--      key no longer reads or writes it. With no permissive policy only the server key and postgres reach
+--      it, which is right for backup / import tables.
+--   Both f) and g) are recorded in public.access_009_log so the rollback puts back exactly that.
 --
 -- Before running: 009_precheck.sql (read only). To undo: 009_access_roles_rollback.sql.
 -- Run in the Supabase SQL editor (project kefllvzdvxbonqnyijpv) as the default postgres role.
 -- Nothing in here deletes data.
+--
+-- Written from the live pre-check of 1 Dec 2026: every older policy has no TO clause (so it applies to anon),
+-- two backup tables have RLS off, and 13 SECURITY DEFINER functions were callable by anon.
 -- =============================================================================
 
 begin;
@@ -138,29 +143,90 @@ exception when others then
   raise notice 'Could not set the helper functions owner to postgres (%). They are owned by %.', sqlerrm, current_user;
 end $$;
 
-revoke all on function public.jmotion_has_access() from public, anon;
-revoke all on function public.jmotion_can_write() from public, anon;
-revoke all on function public.jmotion_is_admin() from public, anon;
-grant execute on function public.jmotion_has_access() to authenticated, service_role;
-grant execute on function public.jmotion_can_write() to authenticated, service_role;
-grant execute on function public.jmotion_is_admin() to authenticated, service_role;
+-- anon needs EXECUTE too: the policies below apply to everyone (TO PUBLIC), so a person with no login
+-- reaches these helpers, and gets a clean "false" (0 rows, write refused) instead of a permission
+-- error. With no token auth.uid() is null, no row matches, and every helper answers false.
+revoke all on function public.jmotion_has_access() from public;
+revoke all on function public.jmotion_can_write() from public;
+revoke all on function public.jmotion_is_admin() from public;
+grant execute on function public.jmotion_has_access() to anon, authenticated, service_role;
+grant execute on function public.jmotion_can_write() to anon, authenticated, service_role;
+grant execute on function public.jmotion_is_admin() to anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- The three bulk-import functions from migration 004 are SECURITY DEFINER, so they write to
--- operators / products / chassis with the owner's rights, skipping RLS (and so skipping the policies
--- below), for any signed-in person who calls them as an RPC. The app never calls them (no .rpc in
--- src); only the server key may from now on. Skipped when a function is not in this database.
+-- What 009 changes outside policies, written down so the rollback can put it back exactly:
+--   kind 'execute'  object = function signature, grantee = public | anon | authenticated (a grant 009 revoked)
+--   kind 'rls'      object = table, grantee = ''                                          (RLS 009 switched on)
+-- Filled with "on conflict do nothing", so running 009 again never overwrites the first record.
+-- RLS is on and there is no policy, so nobody reaches it through the API: only the server key and postgres.
+-- ---------------------------------------------------------------------------
+create table if not exists public.access_009_log (
+  kind    text not null,
+  object  text not null,
+  grantee text not null default '',
+  primary key (kind, object, grantee)
+);
+alter table public.access_009_log enable row level security;
+
+-- ---------------------------------------------------------------------------
+-- SECURITY DEFINER functions skip RLS: they run with their owner's rights, so any caller of the RPC
+-- bypasses every policy below. The app and the PHP sync never call one (the sync uses the service key),
+-- so EXECUTE is taken from public, anon and authenticated on every one in schema public, and kept for
+-- service_role. Not touched: the jmotion_* helpers above, functions that return a trigger (the signup
+-- trigger handle_new_user cannot be called as an RPC), and functions that belong to an extension.
+-- One notice per function. The rollback restores the grants from access_009_log.
 -- ---------------------------------------------------------------------------
 do $$
-declare f text;
+declare
+  f record;
+  g record;
 begin
-  foreach f in array array[
-    'public.import_operators(jsonb)', 'public.import_products(jsonb)', 'public.import_chassis(jsonb)'
-  ] loop
-    if to_regprocedure(f) is not null then
-      execute format('revoke all on function %s from public, anon, authenticated', f);
-      execute format('grant execute on function %s to service_role', f);
-    end if;
+  for f in
+    select p.oid, p.oid::regprocedure::text as sig
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prosecdef
+      and p.prokind = 'f'
+      and p.proname not like 'jmotion\_%'
+      and p.prorettype <> 'trigger'::regtype
+      and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
+    order by 2
+  loop
+    for g in
+      select case when a.grantee = 0 then 'public' else pg_get_userbyid(a.grantee) end as grantee
+      from pg_proc p2, aclexplode(coalesce(p2.proacl, acldefault('f', p2.proowner))) a
+      where p2.oid = f.oid and a.privilege_type = 'EXECUTE'
+        and (a.grantee = 0 or pg_get_userbyid(a.grantee) in ('anon', 'authenticated'))
+    loop
+      insert into public.access_009_log (kind, object, grantee) values ('execute', f.sig, g.grantee)
+        on conflict do nothing;
+      execute format('revoke execute on function %s from %s', f.sig, case when g.grantee = 'public' then 'public' else quote_ident(g.grantee) end);
+      raise notice 'Revoked EXECUTE on % from %', f.sig, g.grantee;
+    end loop;
+    execute format('grant execute on function %s to service_role', f.sig);
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Tables with RLS switched OFF are open to the API for anyone holding the (public) anon key. Switch it on.
+-- With RLS on and no permissive policy, only the server key and postgres reach the table. The zz_access
+-- policies below are added to them as well. The rollback switches RLS off again on exactly these tables.
+-- ---------------------------------------------------------------------------
+do $$
+declare t record;
+begin
+  for t in
+    select c.relname
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relrowsecurity and not c.relispartition
+      and c.relname <> 'access_009_log'
+    order by c.relname
+  loop
+    insert into public.access_009_log (kind, object) values ('rls', t.relname) on conflict do nothing;
+    execute format('alter table public.%I enable row level security', t.relname);
+    raise notice 'Enabled RLS on public.%', t.relname;
   end loop;
 end $$;
 
@@ -188,7 +254,10 @@ create policy "role_audit: admins read" on public.role_audit
   for select to authenticated using ((select public.jmotion_is_admin()));
 
 -- ---------------------------------------------------------------------------
--- c) The restrictive policies, on every public table that has RLS on.
+-- c) The restrictive policies, on every public table that has RLS on (including the ones switched on above).
+--    No TO clause on purpose, so they apply to EVERY role, anon included: the older policies in the live
+--    database have no TO clause either (they apply to public), so a policy limited to "authenticated" would
+--    leave a person with no login reading and writing through the public anon key.
 --    (select fn()) makes Postgres evaluate the helper once per statement, not once per row.
 -- ---------------------------------------------------------------------------
 do $$
@@ -213,41 +282,26 @@ begin
     execute format('drop policy if exists zz_access_delete on public.%I', t.relname);
 
     execute format(
-      'create policy zz_access_select on public.%I as restrictive for select to authenticated using (%s)',
+      'create policy zz_access_select on public.%I as restrictive for select using (%s)',
       t.relname, read_ok);
     execute format(
-      'create policy zz_access_insert on public.%I as restrictive for insert to authenticated with check (%s)',
+      'create policy zz_access_insert on public.%I as restrictive for insert with check (%s)',
       t.relname, write_ok);
     if t.relname = 'profiles' then
       -- Anyone with access may keep their own name and production line; nobody but a writer may touch
       -- other people's rows. The trigger in d) stops the role column being changed through the API.
       execute format(
-        'create policy zz_access_update on public.%I as restrictive for update to authenticated '
+        'create policy zz_access_update on public.%I as restrictive for update '
         'using (%s and (%s or id = (select auth.uid()))) with check (%s and (%s or id = (select auth.uid())))',
         t.relname, read_ok, write_ok, read_ok, write_ok);
     else
       execute format(
-        'create policy zz_access_update on public.%I as restrictive for update to authenticated using (%s) with check (%s)',
+        'create policy zz_access_update on public.%I as restrictive for update using (%s) with check (%s)',
         t.relname, write_ok, write_ok);
     end if;
     execute format(
-      'create policy zz_access_delete on public.%I as restrictive for delete to authenticated using (%s)',
+      'create policy zz_access_delete on public.%I as restrictive for delete using (%s)',
       t.relname, write_ok);
-  end loop;
-end $$;
-
--- Tables the loop could not cover because RLS is off. Named here and in the last query.
-do $$
-declare t record;
-begin
-  for t in
-    select c.relname
-    from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relrowsecurity and not c.relispartition
-    order by c.relname
-  loop
-    raise notice 'RLS is OFF on public.% : open to anyone holding a key. Not changed by 009.', t.relname;
   end loop;
 end $$;
 
@@ -288,7 +342,7 @@ create trigger jmotion_protect_profile
 -- ---------------------------------------------------------------------------
 select section, name, detail from (
   select 1 as o, 'restrictive policies' as section, c.relname::text as name,
-         count(*) filter (where p.polname like 'zz\_access\_%')::text || ' of 4' as detail
+         count(*) filter (where p.polname like 'zz\_access\_%' and p.polroles = array[0::oid])::text || ' of 4 (for all roles)' as detail
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
   left join pg_policy p on p.polrelid = c.oid
@@ -299,7 +353,7 @@ select section, name, detail from (
   from pg_constraint con
   where con.conrelid = 'public.profiles'::regclass and con.contype = 'c'
   union all
-  select 3, 'LOOK AT: RLS is OFF (open to the API)', c.relname::text,
+  select 3, 'LOOK AT: RLS is still OFF (should be none)', c.relname::text,
          'anon select: ' || has_table_privilege('anon', c.oid, 'select')::text
          || ', authenticated select: ' || has_table_privilege('authenticated', c.oid, 'select')::text
          || ', authenticated write: ' || (has_table_privilege('authenticated', c.oid, 'insert')
@@ -318,13 +372,6 @@ select section, name, detail from (
     and (c.relkind = 'm'
          or not coalesce((select option_value::boolean from pg_options_to_table(c.reloptions) where option_name = 'security_invoker'), false))
   union all
-  select 5, 'LOOK AT: older policy open to anon or public', pol.polrelid::regclass::text, pol.polname::text
-  from pg_policy pol
-  where pol.polrelid in (select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public')
-    and pol.polpermissive
-    and (pol.polroles = array[0::oid]
-         or exists (select 1 from pg_roles r where r.oid = any (pol.polroles) and r.rolname = 'anon'))
-  union all
   select 6, 'helpers', p.proname::text, pg_get_userbyid(p.proowner) || ', security definer: ' || p.prosecdef::text
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
@@ -337,14 +384,18 @@ select section, name, detail from (
   from auth.users u
   where not exists (select 1 from public.profiles p where p.id = u.id)
   union all
-  select 8, 'LOOK AT: SECURITY DEFINER function a signed-in person can call (skips RLS)',
+  select 8, 'LOOK AT: SECURITY DEFINER function anon or signed-in can still call (should be none)',
          p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')',
          'owner ' || pg_get_userbyid(p.proowner)
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.prosecdef and p.proname not like 'jmotion\_%'
     and p.prorettype <> 'trigger'::regtype
-    and has_function_privilege('authenticated', p.oid, 'execute')
+    and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
+    and (has_function_privilege('authenticated', p.oid, 'execute') or has_function_privilege('anon', p.oid, 'execute'))
+  union all
+  select 10, 'CHANGED by 009: ' || l.kind, l.object, coalesce(nullif(l.grantee, ''), 'RLS switched on')
+  from public.access_009_log l
 ) v
 order by o, name;
 
