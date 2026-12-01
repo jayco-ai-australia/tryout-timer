@@ -47,4 +47,5 @@ next-env.d.ts
 /.next-build/
 /.next-prev/
 /.next-failed/
+/.next-dev/
 /.deploy.lock/

@@ -24,8 +24,25 @@ export function fmtLongDate(iso: string): string {
   return new Date(y, m - 1, d).toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })
 }
 
-export function fmtDateTime(iso: string): string {
-  return new Date(iso).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+/** The factory's zone. Pass to fmtDateTime where a time must read as Melbourne time whatever
+ * zone the server or the viewer's device is in. */
+export const MELBOURNE_TZ = 'Australia/Melbourne'
+
+/** Without `timeZone`, the zone of whoever renders it (the browser, or the server for SSR). */
+export function fmtDateTime(iso: string, timeZone?: string): string {
+  return new Date(iso).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone })
+}
+
+/** "just now", "12 minutes ago", "5 hours ago", "3 days ago". Hours up to 48 so "30 hours ago"
+ * keeps the precision the sync thresholds are stated in; days beyond that. `now` is passed in so
+ * server and client render the same text. */
+export function fmtAgo(iso: string, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000))
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${plural(minutes, 'minute')} ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 48) return `${plural(hours, 'hour')} ago`
+  return `${plural(Math.floor(hours / 24), 'day')} ago`
 }
 
 export function fmtMinutes(minutes: number | null | undefined): string {

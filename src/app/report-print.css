@@ -47,8 +47,10 @@
                      against the SCREEN viewport, not the sheet, so this is a container taller
                      than the paper it is printed on — and it must be a class, because an inline
                      style cannot be overridden from a stylesheet without !important everywhere.
-       .rp-page      .page / .page-wide's 24px of padding and its centring max-width. */
+       .rp-page      .page / .page-wide's 24px of padding and its centring max-width.
+       .sync-banner  the data-sync warning under the nav (same reasoning as .nav). */
   .nav,
+  .sync-banner,
   .gaps-drawer,
   .gaps-drawer-overlay { display: none !important; }
 

@@ -678,6 +678,24 @@ body {
 }
 .nav-add-time:hover { background: var(--blue-dark); border-color: var(--blue-dark); }
 
+/* The data-sync warning (components/SyncStatusBanner), rendered straight after the nav so it
+   sits at the top of the content in both the docked and the top-bar layouts. Red like the
+   app's other error boxes (.dj-error): it only ever shows when something is wrong. */
+.sync-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 9px 16px;
+  background: var(--red-bg);
+  border-bottom: 1px solid #fecaca;
+  color: var(--red);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.sync-banner-link { color: inherit; font-weight: 600; text-decoration: underline; white-space: nowrap; }
+
 /* ── DOCKED. Screen only, so print never inherits the body padding (the print blocks also hide
    .nav outright). ── */
 @media screen and (min-width: 1280px) {
@@ -2093,8 +2111,9 @@ body {
     color: #000 !important;
   }
 
-  /* App chrome: nav, and any slide-over that happened to be open. */
+  /* App chrome: nav, the sync banner, and any slide-over that happened to be open. */
   .nav,
+  .sync-banner,
   .gaps-drawer,
   .gaps-drawer-overlay { display: none !important; }
 

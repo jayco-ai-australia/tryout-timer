@@ -22,6 +22,8 @@ interface Props {
   lines: LineOption[]
   records: OperationTimeWithRelations[]
   requests: OperatorChangeRequest[]
+  /** The Data sync panel, rendered on the server by page.tsx (SyncStatusPanel) and shown above the tabs. */
+  syncPanel?: React.ReactNode
 }
 
 type Tab = 'users' | 'records' | 'requests'
@@ -33,7 +35,7 @@ function retiredRecord(r: OperationTimeWithRelations): boolean {
   return r.is_active === false || r.operations?.is_active === false || r.operations?.jobs?.is_active === false
 }
 
-export default function AdminClient({ profiles: initialProfiles, currentUserId, lines, records: initialRecords, requests: initialRequests }: Props) {
+export default function AdminClient({ profiles: initialProfiles, currentUserId, lines, records: initialRecords, requests: initialRequests, syncPanel }: Props) {
   const supabase = createClient()
   const [tab, setTab] = useState<Tab>('users')
   const [profiles, setProfiles] = useState(initialProfiles)
@@ -174,6 +176,8 @@ export default function AdminClient({ profiles: initialProfiles, currentUserId, 
         <h1 style={{ fontSize: 24, fontWeight: 700, color: 'var(--text)', margin: 0 }}>Admin</h1>
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>Manage users, operation times, and change requests</p>
       </div>
+
+      {syncPanel}
 
       <div className="tabs">
         {tabs.map((t) => (
