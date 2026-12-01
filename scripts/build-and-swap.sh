@@ -65,6 +65,10 @@ pm2 describe "$PM2_NAME" >/dev/null 2>&1 || fail "no PM2 process named $PM2_NAME
 # ── 1. Build beside the live folder ─────────────────────────────────────────────────────────
 say "Building into .next-build (the live .next is not touched)"
 rm -rf .next-build
+# The type check also reads .next/types (tsconfig include), i.e. the LIVE build's route types. After a route
+# is removed (e.g. /auth/callback in 0.2.0) they point at a file that no longer exists and the build fails.
+# They are only for type checking; the running server never reads them, so dropping them is safe.
+rm -rf .next/types
 if ! NEXT_DIST_DIR=.next-build npx next build; then
   rm -rf .next-build
   fail "build failed — nothing swapped, nothing restarted; the live app is as it was"
