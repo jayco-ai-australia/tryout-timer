@@ -93,3 +93,4 @@ Password sign-in, sign-up, forgot/reset password, the Add user password, and `/a
 - Viewers: no Add Time, no Collect / Try Outs / Estimate / Setup, no unlink or copy on Model Total, no apply or enter-times in the Labour Matrix cell, no notes or saves in the times drawer; a refused write reads "You have view-only access.".
 - "Check again" on the No access yet page refreshes the session before reloading.
 - Service worker cache bumped to `tryout-timer-v3`.
+- Includes the data-sync work that went live on its own on 1 Dec 2026 (main bc50c1f, still numbered 0.1.0 then): a **Data sync** panel at the top of Admin (each dataset's last successful run, rows in / updated / inserted / deactivated, and the error text of a failed run) and a red line under the nav for everyone when a dataset's last success is over 72 hours old. Times in Melbourne time.
