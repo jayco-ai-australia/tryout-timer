@@ -34,6 +34,14 @@ begin
   end loop;
 end $$;
 
+-- The Estimate exclusions policy 009 added (section g).
+do $$
+begin
+  if to_regclass('public.model_operation_exclusions') is not null then
+    drop policy if exists "model_operation_exclusions: signed in" on public.model_operation_exclusions;
+  end if;
+end $$;
+
 -- RLS back OFF on the tables 009 switched it on for, and the function grants back as they were.
 do $$
 declare l record;

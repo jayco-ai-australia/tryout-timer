@@ -337,6 +337,24 @@ create trigger jmotion_protect_profile
   for each row execute function public.jmotion_protect_profile();
 
 -- ---------------------------------------------------------------------------
+-- g) model_operation_exclusions: the Estimate screen reads, upserts and deletes it with the user's
+--    session (src/lib/estimates.ts), but live had RLS on and NO policy, so "not applicable" marks never
+--    loaded or saved for anyone. One permissive policy for signed-in people, like its sibling tables;
+--    the zz_access_* restrictive policies above still keep anon, pending, blocked and viewers out.
+-- ---------------------------------------------------------------------------
+do $$
+begin
+  if to_regclass('public.model_operation_exclusions') is not null then
+    drop policy if exists "model_operation_exclusions: signed in" on public.model_operation_exclusions;
+    create policy "model_operation_exclusions: signed in" on public.model_operation_exclusions
+      for all to authenticated using (true) with check (true);
+    grant select, insert, update, delete on public.model_operation_exclusions to authenticated;
+  else
+    raise notice 'model_operation_exclusions not found; skipped.';
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- f) Verification. This is the result the SQL editor shows. Expect: 4 policies on every table
 --    that has RLS on; the new role check; and read the three "look at" sections.
 -- ---------------------------------------------------------------------------
