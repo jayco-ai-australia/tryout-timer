@@ -12,7 +12,10 @@ export const SSO_PATH = '/auth/sso'
 /** A page that answers without a header or a session: the build-and-swap health check hits it. */
 export const HEALTH_PATH = '/healthz'
 
-/** Where a signed-in person with no role yet is parked. */
+/**
+ * Old bookmark: /pending is only a redirect now (to login.jayco.ai /no-access). The "No access yet"
+ * and "Access removed" pages are drawn by login.jayco.ai, never by this app.
+ */
 export const PENDING_PATH = '/pending'
 
 /**
@@ -23,8 +26,6 @@ export const PENDING_PATH = '/pending'
  * users have no marker and keep their roles.
  */
 export const ACCESS_KEY = 'jmotion_access'
-
-export const BLOCKED_MESSAGE = 'Your access to J-Motion has been removed. Please contact your manager.'
 
 // Defence in depth: login.jayco.ai only ever signs in exactly @jayco.com.au, and so does the app.
 const SSO_EMAIL_PATTERN = /^[a-z0-9._%+'-]+@jayco\.com\.au$/
@@ -71,8 +72,8 @@ export type GateDecision =
   | { action: 'no-header' } // send them to the app's public address so Caddy can sign them in
   | { action: 'bad-header' } // 403
   | { action: 'sso'; signOut: boolean } // go to /auth/sso; signOut = drop the old session first
-  | { action: 'blocked' } // their login is blocked: drop the session, answer 403
-  | { action: 'pending' } // signed in but no role yet: /pending
+  | { action: 'blocked' } // their login is blocked: drop the session, go to login.jayco.ai /removed
+  | { action: 'pending' } // signed in but no role yet: go to login.jayco.ai /no-access
   | { action: 'continue' }
 
 /** Paths that need neither the header nor a session. */
@@ -80,7 +81,7 @@ export function isPublicPath(pathname: string): boolean {
   return pathname === HEALTH_PATH
 }
 
-/** What a signed-in person with no role yet may still open: the waiting page and the way out. */
+/** What a signed-in person with no role yet may still open: the old /pending redirect and the way out. */
 function pendingMayOpen(pathname: string): boolean {
   return [PENDING_PATH, '/logout', '/login'].some((p) => pathname === p || pathname.startsWith(`${p}/`))
 }

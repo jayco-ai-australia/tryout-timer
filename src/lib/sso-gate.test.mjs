@@ -1,7 +1,7 @@
 // Run with `npm test`. Node runs the TypeScript source directly, so these call the real gate, not a copy.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { appUrl, loginStartUrl, loginUrl, logoutUrl } from './sso-config.ts'
+import { appHost, appUrl, loginStartUrl, loginUrl, logoutUrl, noAccessUrl, removedUrl } from './sso-config.ts'
 import {
   ACCESS_KEY,
   decideGate,
@@ -172,5 +172,30 @@ test('sso-config: defaults, https only, no trailing slash', () => {
     loginStartUrl({}),
     'https://login.jayco.ai/start?rd=https%3A%2F%2Fjmotion.jayco.ai%2Fjmotion',
   )
-  assert.equal(logoutUrl({}), 'https://login.jayco.ai/logout?rd=https%3A%2F%2Fjmotion.jayco.ai%2Fjmotion')
+  assert.equal(logoutUrl({}), 'https://login.jayco.ai/logout?app=jmotion.jayco.ai')
+})
+
+test('sso-config: the access pages are login.jayco.ai\'s, named by the app host from config', () => {
+  assert.equal(appHost({}), 'jmotion.jayco.ai')
+  assert.equal(noAccessUrl({}), 'https://login.jayco.ai/no-access?app=jmotion.jayco.ai')
+  assert.equal(removedUrl({}), 'https://login.jayco.ai/removed?app=jmotion.jayco.ai')
+  assert.equal(logoutUrl({}), 'https://login.jayco.ai/logout?app=jmotion.jayco.ai')
+  // Both come from the environment, with or without a base path / trailing slash.
+  const env = { JAYCO_LOGIN_URL: 'https://login.example.ai/', JAYCO_APP_URL: 'https://other.example.ai/jmotion/' }
+  assert.equal(noAccessUrl(env), 'https://login.example.ai/no-access?app=other.example.ai')
+  assert.equal(removedUrl(env), 'https://login.example.ai/removed?app=other.example.ai')
+  assert.equal(logoutUrl(env), 'https://login.example.ai/logout?app=other.example.ai')
+  // A non-https value (what a loopback bind would report) is ignored, never used for the host.
+  const loopback = { JAYCO_APP_URL: 'http://localhost:3001', JAYCO_LOGIN_URL: 'http://localhost:3001' }
+  assert.equal(noAccessUrl(loopback), 'https://login.jayco.ai/no-access?app=jmotion.jayco.ai')
+})
+
+test('gate decisions map to the shared pages: pending -> /no-access, blocked -> /removed', () => {
+  // decideGate only decides; the middleware and /auth/sso turn 'pending' and 'blocked' into these URLs.
+  const pending = decideGate(ME, { email: 'first.last@jayco.com.au', pending: true }, '/dashboard', NOW)
+  const blocked = decideGate(ME, { email: 'first.last@jayco.com.au', bannedUntil: FUTURE }, '/dashboard', NOW)
+  assert.deepEqual(pending, { action: 'pending' })
+  assert.deepEqual(blocked, { action: 'blocked' })
+  assert.match(noAccessUrl({}), /^https:\/\/login\.jayco\.ai\/no-access\?app=jmotion\.jayco\.ai$/)
+  assert.match(removedUrl({}), /^https:\/\/login\.jayco\.ai\/removed\?app=jmotion\.jayco\.ai$/)
 })

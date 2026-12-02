@@ -13,7 +13,8 @@ async function logout() {
     // A session that is already gone (or a blocked login) still ends up signed out below.
   }
 
-  // login.jayco.ai ends the shared sign-in and shows "Signed out". 303 so a POST is followed by a GET.
+  // Supabase session cleared above. login.jayco.ai /logout?app=<host> ends the shared sign-in and draws
+  // the Signed out page (never this app). 303 so a POST is followed by a GET.
   return NextResponse.redirect(logoutUrl(), 303)
 }
 

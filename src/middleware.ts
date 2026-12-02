@@ -2,9 +2,8 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { BASE_PATH } from '@/lib/base-path'
 import { canAccessAdminArea } from '@/lib/permissions'
-import { appUrl } from '@/lib/sso-config'
+import { appUrl, noAccessUrl, removedUrl } from '@/lib/sso-config'
 import {
-  BLOCKED_MESSAGE,
   SSO_EMAIL_HEADER,
   SSO_PATH,
   decideGate,
@@ -13,7 +12,6 @@ import {
   readSsoHeader,
   ssoRedirectSearch,
 } from '@/lib/sso-gate'
-import { plainPage } from '@/lib/sso-page'
 import type { UserRole } from '@/lib/types'
 
 // Everyone signs in through login.jayco.ai: Caddy asks it who the visitor is and passes the answer
@@ -98,19 +96,22 @@ export async function middleware(request: NextRequest) {
     return carryCookies(appPathRedirect(`${SSO_PATH}${ssoRedirectSearch(pathname, request.nextUrl.search)}`, status))
   }
 
+  // The "No access yet" and "Access removed" pages belong to login.jayco.ai. The Location is an absolute
+  // URL built from JAYCO_LOGIN_URL / JAYCO_APP_URL, never from the request URL (localhost behind the bind).
+  const loginPageStatus = request.method === 'GET' || request.method === 'HEAD' ? 302 : 303
+
   if (gate.action === 'blocked') {
     try {
       await supabase.auth.signOut({ scope: 'local' })
     } catch {
-      // Nothing to clean up that the 403 below does not cover.
+      // Nothing to clean up that the redirect below does not cover.
     }
-    return plainPage(403, BLOCKED_MESSAGE)
+    return carryCookies(NextResponse.redirect(removedUrl(), loginPageStatus))
   }
 
   if (gate.action === 'pending') {
     // Signed in, but an administrator has not given them a role yet.
-    const status = request.method === 'GET' || request.method === 'HEAD' ? 307 : 303
-    return carryCookies(appPathRedirect('/pending', status))
+    return carryCookies(NextResponse.redirect(noAccessUrl(), loginPageStatus))
   }
 
   // The header was already checked above, so only "continue" is left. /auth/sso does its own work.

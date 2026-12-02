@@ -1,12 +1,12 @@
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextResponse, type NextRequest } from 'next/server'
 import { appRedirect } from '@/lib/base-path'
-import { appUrl } from '@/lib/sso-config'
+import { appUrl, noAccessUrl, removedUrl } from '@/lib/sso-config'
 import {
   ACCESS_KEY,
-  BLOCKED_MESSAGE,
   decodeSsoName,
   isBannedNow,
+  isPendingMetadata,
   readSsoHeader,
   safeNextPath,
   SSO_EMAIL_HEADER,
@@ -28,7 +28,8 @@ import { createClient } from '@/lib/supabase/server'
 //
 // Existing users keep their account and role: the email is the same, so it is the same user, and they
 // carry no "no access yet" marker. A brand new user gets a profile from the signup trigger (role 'user'
-// by default) PLUS the marker, so the middleware parks them on /pending until an admin sets their role.
+// by default) PLUS the marker, so they are sent to login.jayco.ai /no-access until an admin sets their role.
+// A blocked login goes to login.jayco.ai /removed. This app never draws those pages itself.
 //
 // Needs SUPABASE_SERVICE_ROLE_KEY in the server environment (never NEXT_PUBLIC_*, never in the browser
 // bundle). See docs/LOGIN.md. With the key missing this answers with a plain page, not an error trace.
@@ -63,19 +64,22 @@ export async function GET(request: NextRequest) {
 
   const supabase = await createClient()
 
-  // Already signed in as this person (a second tab, the back button): nothing to do. A blocked login
-  // never gets here: Supabase refuses getUser() for it, so `current` is null.
+  // This route is also what "Check again" on login.jayco.ai's No access page opens, so it must work for
+  // someone who is already signed in: it always re-reads their access from Auth and starts a fresh
+  // session (a role an admin just gave them takes effect). Only a session for SOMEBODY ELSE is dropped
+  // first. A blocked login never has a session: Supabase refuses getUser() for it, so `current` is null.
   const {
     data: { user: current },
   } = await supabase.auth.getUser()
-  if (current && (current.email ?? '').trim().toLowerCase() === email) {
-    return appRedirect(next, 303)
+  if (current && (current.email ?? '').trim().toLowerCase() !== email) {
+    await supabase.auth.signOut({ scope: 'local' })
   }
-  if (current) await supabase.auth.signOut({ scope: 'local' })
 
   const admin = createAdminClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   })
+
+  let pending = false
 
   try {
     // 1. The user. An existing one (the usual case) answers "already exists"; that is fine and changes nothing.
@@ -109,7 +113,9 @@ export async function GET(request: NextRequest) {
       return plainPage(502, TRY_AGAIN)
     }
     const bannedUntil = (fresh.data.user as unknown as { banned_until?: string | null }).banned_until ?? null
-    if (isBannedNow(bannedUntil)) return plainPage(403, BLOCKED_MESSAGE)
+    if (isBannedNow(bannedUntil)) return NextResponse.redirect(removedUrl(), 302)
+    // Read now, from Auth itself (not the token): "Check again" sees a role granted a moment ago.
+    pending = isPendingMetadata((fresh.data.user as unknown as { app_metadata?: unknown }).app_metadata)
 
     // 4. Redeem it on the cookie-bound client so the session cookies are set here. The type is the one Supabase
     //    reports for the token ("magiclink"; supabase-js's EmailOtpType also accepts "email").
@@ -117,7 +123,7 @@ export async function GET(request: NextRequest) {
     const type = reported === 'signup' || reported === 'email' ? reported : 'magiclink'
     const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash })
     if (error) {
-      if (error.code === 'user_banned') return plainPage(403, BLOCKED_MESSAGE)
+      if (error.code === 'user_banned') return NextResponse.redirect(removedUrl(), 302)
       console.error('SSO: could not start the session:', error.code, error.status)
       return plainPage(502, TRY_AGAIN)
     }
@@ -126,6 +132,9 @@ export async function GET(request: NextRequest) {
     console.error('SSO: unexpected failure:', error instanceof Error ? error.name : 'unknown')
     return plainPage(502, TRY_AGAIN)
   }
+
+  // Still no role: login.jayco.ai draws the No access page (its "Check again" comes back to this route).
+  if (pending) return NextResponse.redirect(noAccessUrl(), 302)
 
   // 303: whatever the method, the next request is a GET.
   return appRedirect(next, 303)

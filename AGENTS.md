@@ -8,6 +8,9 @@ Production-line time study for Jayco manufacturing: operations, jobs, sections, 
 - Data and user accounts live in Supabase (cloud project `kefllvzdvxbonqnyijpv`). Row Level Security (RLS) protects the tables.
 - `src/lib/permissions.ts` is where every "may this person do that?" is answered. Roles: `viewer`, `user`, `manager`, `admin` (`profiles.role`), plus **No access** (the Auth marker below). `src/lib/roles.ts` holds the role list and the rules for changing a role.
 
+## The access pages are not this app's
+"No access yet", "Access removed" and "Signed out" are drawn by login.jayco.ai (`/no-access`, `/removed`, `/logout`, each with `?app=<host>`). Never draw your own. Pending people are redirected to `noAccessUrl()`, blocked people to `removedUrl()` and Sign out goes to `logoutUrl()` (all in `src/lib/sso-config.ts`, built from `JAYCO_LOGIN_URL` and `JAYCO_APP_URL`). The login page's "Check again" opens `/auth/sso?next=%2F`, which re-reads access from Auth. `/pending` stays only as a redirect for old bookmarks. `src/lib/access-pages.test.mjs` fails if a page is drawn here again.
+
 ## How sign-in works (do not change it)
 People sign in with their Microsoft work account through the Jayco sign-in service at `login.jayco.ai`. The web server (Caddy) checks that sign-in before any request reaches this app and passes the person's email in the `X-Jayco-User-Email` header. On the first visit the app opens a normal Supabase session for that email. Details: `docs/LOGIN.md`.
 
@@ -17,7 +20,7 @@ There are no passwords and no sign-up page, on purpose.
 - `src/middleware.ts`
 - `src/app/auth/sso/` (everything in it)
 - `src/lib/sso-gate.ts`, `src/lib/sso-gate.test.mjs`, `src/lib/sso-config.ts`, `src/lib/sso-page.ts`, `src/lib/base-path.ts`
-- `src/app/login/route.ts`, `src/app/logout/route.ts`, `src/app/pending/page.tsx`, `src/app/healthz/page.tsx`
+- `src/app/login/route.ts`, `src/app/logout/route.ts`, `src/app/pending/route.ts`, `src/app/healthz/page.tsx`
 - `ecosystem.config.js`, `ops/caddy/`, `scripts/build-and-swap.sh`
 - `basePath` in `next.config.mjs`
 
@@ -38,13 +41,13 @@ Jayco access rule for every app: minimum = **No access** (the default) + **Admin
 
 | Role | May |
 |---|---|
-| No access | open nothing (parked on `/pending`); the database refuses every read and write |
+| No access | open nothing (sent to login.jayco.ai `/no-access`); the database refuses every read and write |
 | `viewer` | read everything; change nothing (database and app) |
 | `user` | record times, edit their own recorded times, links, notes |
 | `manager` | as user, plus edit and delete any recorded time and change the line's structure |
 | `admin` | everything, plus `/admin` and `/config` |
 
-- A person who arrives for the first time through login.jayco.ai gets a profile automatically and has **no access** (they see "No access yet" at `/pending`) until an admin gives them a role in Admin > Users. The marker is `app_metadata.jmotion_access = "pending"` on the Auth user; the six original users have none and keep their roles.
+- A person who arrives for the first time through login.jayco.ai gets a profile automatically and has **no access** (login.jayco.ai shows them "No access yet") until an admin gives them a role in Admin > Users. The marker is `app_metadata.jmotion_access = "pending"` on the Auth user; the six original users have none and keep their roles.
 - Every role change goes through `PATCH /admin/users` (`src/app/admin/users/route.ts`), which sets `profiles.role` and the marker together (Viewer / User / Manager / Admin = "granted"; **No access** = "pending", role set to the least-privileged `user`, profile kept). Do not write `profiles.role` from the browser client: the database refuses it (a trigger on `profiles`).
 - The route refuses: changing your own role, and removing, blocking or deleting the last active admin (`src/lib/roles.ts`, tested in `src/lib/roles.test.mjs`). Every role change, add, block, unblock and delete is logged (one line) and written to `public.role_audit`.
 - **Blocked** people (Admin > Users > Block sign-in) have a banned Auth login. Keep it that way: nothing in the sign-in path may lift or ignore a ban. The database also refuses a blocked person at once.

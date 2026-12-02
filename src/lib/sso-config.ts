@@ -24,7 +24,24 @@ export function loginStartUrl(env: Record<string, string | undefined> = process.
   return `${loginUrl(env)}/start?rd=${encodeURIComponent(appUrl(env))}`
 }
 
+// The app's host (jmotion.jayco.ai), taken from JAYCO_APP_URL. It is the `app` of every login.jayco.ai
+// access page. Never from a request URL: behind the loopback bind that is localhost.
+export function appHost(env: Record<string, string | undefined> = process.env): string {
+  return new URL(appUrl(env)).hostname
+}
+
 // Where Sign out ends up: login.jayco.ai deletes the shared session and shows "Signed out".
 export function logoutUrl(env: Record<string, string | undefined> = process.env): string {
-  return `${loginUrl(env)}/logout?rd=${encodeURIComponent(appUrl(env))}`
+  return `${loginUrl(env)}/logout?app=${encodeURIComponent(appHost(env))}`
+}
+
+// "No access yet": login.jayco.ai draws the page (the app never does). Its "Check again" comes back
+// to /auth/sso, which re-reads the person's access.
+export function noAccessUrl(env: Record<string, string | undefined> = process.env): string {
+  return `${loginUrl(env)}/no-access?app=${encodeURIComponent(appHost(env))}`
+}
+
+// "Access removed": the login is blocked. Drawn by login.jayco.ai too.
+export function removedUrl(env: Record<string, string | undefined> = process.env): string {
+  return `${loginUrl(env)}/removed?app=${encodeURIComponent(appHost(env))}`
 }

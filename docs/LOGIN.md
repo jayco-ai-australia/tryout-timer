@@ -11,16 +11,20 @@ J-Motion no longer has its own sign-in. People sign in once at **login.jayco.ai*
    - `/healthz`: always answers (used by `scripts/build-and-swap.sh`; no data);
    - no header: redirect to `JAYCO_APP_URL` (the gated address), so Caddy can sign them in;
    - header, but no Supabase session or a session for a different email: drop the old session, go to `/auth/sso?next=<page>`;
-   - header and matching session, login **blocked**: 403 "Your access to J-Motion has been removed. Please contact your manager.";
-   - header and matching session, **no role yet**: everything redirects to `/pending` ("No access yet"), except `/pending`, `/logout`, `/login`;
+   - header and matching session, login **blocked**: drop the session, 302 to `https://login.jayco.ai/removed?app=jmotion.jayco.ai` ("Access removed");
+   - header and matching session, **no role yet**: everything 302s to `https://login.jayco.ai/no-access?app=jmotion.jayco.ai` ("No access yet"), except `/pending`, `/logout`, `/login`;
    - otherwise carry on: `/admin` and `/config` still need the `admin` role (`canAccessAdminArea`, `profiles.role`).
-5. `/auth/sso` (`src/app/auth/sso/route.ts`, server only) uses the Supabase **service role key** to create the user if needed (`email_confirm: true`, no password, marked "no access yet"), asks Supabase for a one-time magic-link token (`generateLink`, which returns the token and sends no email), refuses a blocked login, and redeems the token with `verifyOtp` on the normal cookie client, so the session cookies are the same ones the password sign-in used.
+5. `/auth/sso` (`src/app/auth/sso/route.ts`, server only) uses the Supabase **service role key** to create the user if needed (`email_confirm: true`, no password, marked "no access yet"), asks Supabase for a one-time magic-link token (`generateLink`, which returns the token and sends no email), refuses a blocked login (302 to `/removed`), and redeems the token with `verifyOtp` on the normal cookie client, so the session cookies are the same ones the password sign-in used. A person who is still waiting for a role is sent on to `/no-access`.
+
+**The access pages are not this app's.** "No access yet", "Access removed" and "Signed out" come from login.jayco.ai (`/no-access`, `/removed`, `/logout`, each with `?app=<host>`); this app never draws them. The URLs are built from `JAYCO_LOGIN_URL` and `JAYCO_APP_URL` (`src/lib/sso-config.ts`: `noAccessUrl`, `removedUrl`, `logoutUrl`), never from the request URL (behind the loopback bind that is localhost). The old `/pending` is a plain redirect to `/no-access` for old bookmarks.
+
+**Check again.** The No access page's "Check again" opens `https://jmotion.jayco.ai/jmotion/auth/sso?next=%2F`. `/auth/sso` works for someone who is already signed in: it always re-reads the person's access from Auth and starts a fresh session (so a role an admin has just given takes effect). Still no role: back to `/no-access`. Blocked: `/removed`. Access: into the app.
 
 `X-Jayco-User-Name` is plain text when it is printable ASCII, otherwise an RFC 2047 encoded word (`=?UTF-8?B?...?=`); `decodeSsoName` decodes it. It is only used as the full name of a brand-new user.
 
 ## Access rules
 
-- **Blocked** = the Supabase Auth login is banned (Admin > Users > Block sign-in sets `banned_until` far in the future; Unblock clears it). Nothing in the new sign-in lifts it: `/auth/sso` reads the ban from Auth with the service key and answers 403 without redeeming a token; Supabase itself refuses `getUser()` for a banned login, so an existing session stops working on its next page load; the middleware also checks `banned_until` as a second line. A blocked person who is also waiting for a role is blocked, not parked.
+- **Blocked** = the Supabase Auth login is banned (Admin > Users > Block sign-in sets `banned_until` far in the future; Unblock clears it). Nothing in the new sign-in lifts it: `/auth/sso` reads the ban from Auth with the service key and redirects to login.jayco.ai `/removed` without redeeming a token; Supabase itself refuses `getUser()` for a banned login, so an existing session stops working on its next page load; the middleware also checks `banned_until` as a second line. A blocked person who is also waiting for a role is blocked, not parked.
 - **No access** = the Auth user has `app_metadata.jmotion_access = "pending"`. Only the service role key can write `app_metadata` (a person cannot edit their own), so it cannot be forged from the browser. `/auth/sso` sets it on every **brand-new** user; the six existing users have no marker and keep their roles. An admin ends it by choosing a role for them in **Admin > Users** (the row shows a "No access yet" badge and the picker reads "No access"); every role change goes through `PATCH /admin/users`, which sets `profiles.role` and the marker together. Choosing **No access** for someone who already had a role marks them `"pending"` again, keeps the profile and sets the role to the least-privileged `user`. Adding a person with **Add user** (no password any more) is a grant. There is no self sign-up.
 - The profile trigger still creates a `profiles` row (role `user`, the column default) for a first-time person; the app and the database both treat a pending person as having no access, and the Users list shows them as "No access yet", not as a `user`.
 
@@ -30,8 +34,8 @@ Jayco access rule for every app: minimum = **No access** (the default) + **Admin
 
 | Role | Database (`009_access_roles.sql`) | App |
 |---|---|---|
-| No access (pending) | no reads, no writes | `/pending` only |
-| Blocked (banned login) | no reads, no writes | 403 page |
+| No access (pending) | no reads, no writes | sent to login.jayco.ai `/no-access` |
+| Blocked (banned login) | no reads, no writes | sent to login.jayco.ai `/removed` |
 | `viewer` | reads everything, writes nothing | every write hidden or disabled; `/collect`, `/tryouts`, `/estimate`, `/setup` redirect to the dashboard |
 | `user`, `manager`, `admin` | as before (the older policies decide who may edit what) | `src/lib/permissions.ts` |
 
@@ -65,7 +69,7 @@ Redirects: in **middleware** every redirect is built from `JAYCO_APP_URL` (`appP
 3. `cd ~/Projects/tryout-timer && npm test && scripts/build-and-swap.sh` (builds into `.next-build` beside the live app, swaps it in, restarts pm2, checks `/jmotion/healthz` and its webpack chunk, rolls back if the new build is unhealthy). This restart still uses the old pm2 arguments, so the app is still listening on all addresses.
 4. **Straight after step 3:** `pm2 delete j-motion && pm2 start ecosystem.config.js && pm2 save` (a plain restart keeps the old arguments and environment). Until this runs, anyone on the LAN who reaches port 3001 directly could send a forged `X-Jayco-User-Email`. If that matters, do step 4 *before* step 3 instead: it works with the old build too (the old app ignores the header), and step 3's `pm2 restart` then keeps the new arguments.
 5. Main Caddyfile: change the `/jmotion*` block from `reverse_proxy localhost:3001` to `redir https://jmotion.jayco.ai{uri} 302` (like `/productdev*`), validate, reload Caddy.
-6. Check, in a private window: https://jmotion.jayco.ai/jmotion goes to Microsoft sign-in and back into J-Motion (existing users land on the dashboard with their old role); a never-seen @jayco.com.au person sees "No access yet" and appears in Admin > Users with a "Choose a role..." picker; a blocked person gets the "access has been removed" page; Sign out lands on login.jayco.ai "Signed out"; http://192.168.1.200/jmotion redirects to the https name; `curl http://[::1]:3001/jmotion/dashboard` (no header) redirects to https://jmotion.jayco.ai/jmotion.
+6. Check, in a private window: https://jmotion.jayco.ai/jmotion goes to Microsoft sign-in and back into J-Motion (existing users land on the dashboard with their old role); a never-seen @jayco.com.au person lands on login.jayco.ai "No access yet" (`/no-access?app=jmotion.jayco.ai`) and appears in Admin > Users with a "Choose a role..." picker; a blocked person lands on login.jayco.ai "Access removed" (`/removed?app=...`); Sign out lands on login.jayco.ai "Signed out"; http://192.168.1.200/jmotion redirects to the https name; `curl http://[::1]:3001/jmotion/dashboard` (no header) redirects to https://jmotion.jayco.ai/jmotion.
 
 Later deploys are the usual `scripts/build-and-swap.sh` (or `deploy.sh`, which calls it); `pm2 restart j-motion` keeps the new arguments from now on.
 
@@ -87,6 +91,14 @@ All of it is done by Tyson in the Supabase SQL editor for project `kefllvzdvxbon
 Password sign-in, sign-up, forgot/reset password, the Add user password, and `/auth/callback` (it only served emailed links). `/login` is now a redirect into login.jayco.ai.
 
 ## Changelog
+
+### 0.2.1 (access pages come from login.jayco.ai)
+- The app no longer draws "No access yet", "Access removed" or "Signed out". Pending people are redirected (302) to `https://login.jayco.ai/no-access?app=jmotion.jayco.ai`, blocked people to `/removed?app=jmotion.jayco.ai`, and Sign out clears the Supabase session and goes to `/logout?app=jmotion.jayco.ai`. All three URLs come from `JAYCO_LOGIN_URL` and `JAYCO_APP_URL`.
+- `/pending` is a plain redirect to `/no-access` (old bookmarks); its page and the `CheckAgain` component are gone. The old 403 "access has been removed" page is gone.
+- `/auth/sso` doubles as the page's "Check again" (`/jmotion/auth/sso?next=%2F`): for an already-signed-in person it re-reads access from Auth and starts a fresh session, so a newly granted role takes effect; still pending goes back to `/no-access`.
+- Tests: new URLs in `sso-gate.test.mjs`, and `access-pages.test.mjs` (no redirect built from the request URL, no access pages drawn here).
+- Service worker cache bumped to `tryout-timer-v4`. Needs login.jayco.ai to serve `/no-access`, `/removed` and `/logout?app=` before this build is deployed.
+- Deploy: fast-forward `main`, then `scripts/build-and-swap.sh` in `~/Projects/tryout-timer`. No SQL, no new environment variables.
 
 ### 0.2.0 (access roles, the database enforces access)
 - New role **Viewer** (read only), and **No access** as a choice in Admin > Users (marks the login pending again, keeps the profile). User, Manager and Admin are unchanged.
