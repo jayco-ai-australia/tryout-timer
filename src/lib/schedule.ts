@@ -234,3 +234,82 @@ export async function fetchScheduleWindow(
     productIds: [...buildsByProductId.keys()], buildsByProductId, earliest, latest, unmatchedRows, matchedRows,
   }
 }
+
+/**
+ * ── The next build day: for /scorecard ──────────────────────────────────────────────────────
+ *
+ * The first date in [from, through], both inclusive `YYYY-MM-DD`, with at least one chassis of
+ * the given models booked on the line (`chassis.dateonline`), and that day's vans per model. Pass
+ * `from` as the day after todayIsoDate(): the LOCAL calendar day, not SQL current_date, which
+ * runs a day behind for most of a Melbourne morning.
+ *
+ * `productIds` scopes to one line's models (lib/lines' modelsForLine); null means every model. A
+ * chassis with no product_id can't be placed on any line, so it never MAKES a build day. It is
+ * counted on the chosen day (`unmatchedOnDay`, across every line, because it has no line) so the
+ * sheet can footnote it rather than silently drop it. Read like the rest of this module:
+ * filtered by the database, chunked by id, paged to exhaustion.
+ */
+export interface NextBuildDay {
+  date: string
+  vansByProductId: Map<string, number>
+  /** Chassis booked on `date` with no product_id. */
+  unmatchedOnDay: number
+}
+
+/** The first schedule date among rows that resolve to a model, and that day's vans per model.
+ * Rows with no product_id or no date are ignored here: the caller counts the unmatched ones
+ * separately for the footnote. Null when no matched row exists. */
+export function pickNextBuildDay(
+  rows: readonly { product_id: string | null; dateonline: string | null }[],
+): { date: string; vansByProductId: Map<string, number> } | null {
+  let date: string | null = null
+  for (const r of rows) {
+    if (!r.product_id || !r.dateonline) continue
+    // YYYY-MM-DD: a string compare is a date compare.
+    if (date === null || r.dateonline < date) date = r.dateonline
+  }
+  if (date === null) return null
+  const vansByProductId = new Map<string, number>()
+  for (const r of rows) {
+    if (!r.product_id || r.dateonline !== date) continue
+    vansByProductId.set(r.product_id, (vansByProductId.get(r.product_id) ?? 0) + 1)
+  }
+  return { date, vansByProductId }
+}
+
+export async function fetchNextBuildDay(
+  supabase: SupabaseClient,
+  productIds: string[] | null,
+  from: string,
+  through: string,
+): Promise<NextBuildDay | null> {
+  if (productIds !== null && productIds.length === 0) return null
+  const select = 'product_id, dateonline'
+  const rows: ChassisScheduleRow[] = productIds === null
+    ? await fetchAllRows<ChassisScheduleRow>(
+      () => supabase.from('chassis').select(select)
+        .gte('dateonline', from).lte('dateonline', through).not('product_id', 'is', null)
+        .order('dateonline').order('id') as unknown as RangeableQuery<ChassisScheduleRow>,
+      { table: 'chassis (next build day)' },
+    )
+    : await fetchAllChunked<ChassisScheduleRow>(
+      productIds, READ_CHUNK,
+      (chunk) => supabase.from('chassis').select(select)
+        .gte('dateonline', from).lte('dateonline', through).in('product_id', chunk)
+        .order('dateonline').order('id') as unknown as RangeableQuery<ChassisScheduleRow>,
+      { table: 'chassis (next build day, by product)' },
+    )
+
+  const day = pickNextBuildDay(rows)
+  if (!day) return null
+
+  // A HEAD count: only how many there are is used.
+  const { count, error } = await supabase
+    .from('chassis')
+    .select('id', { count: 'exact', head: true })
+    .eq('dateonline', day.date)
+    .is('product_id', null)
+  if (error) throw new Error(error.message)
+
+  return { ...day, unmatchedOnDay: count ?? 0 }
+}

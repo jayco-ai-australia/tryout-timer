@@ -1,0 +1,56 @@
+/*
+ * Page setup for /scorecard — route-scoped, for the same reason as /model-total's: `@page`
+ * cannot be scoped by selector, so an unnamed rule in globals.css would re-paper every other
+ * printable screen in the app. UNNAMED on purpose: Safari ignores named pages, size and
+ * margins included.
+ *
+ * NOT SUFFICIENT ON ITS OWN. Next.js keeps every visited route's CSS loaded after a client-side
+ * navigation, so another route's @page can load after this one and win. ScorecardClient pins
+ * the same rule last in <head> through lib/usePageSetup. Change both together
+ * (SCORECARD_PAGE_CSS).
+ */
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+/* ── What is particular to the scorecard. Structure and rules come from report-print.css. ── */
+.sc-doc { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px 28px; }
+.sc-block { margin: 22px 0 0; }
+.sc-block-title { font-size: 15px; font-weight: 700; margin: 0 0 8px; color: var(--text); }
+.sc-figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 10px; }
+.sc-figures.sc-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sc-figure-value { font-size: 26px; font-weight: 700; color: var(--text); line-height: 1.1; }
+.sc-figure-label { font-size: 12px; font-weight: 600; color: var(--text); margin-top: 2px; }
+.sc-figure-sub { font-size: 11px; color: var(--text-muted); }
+.sc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.sc-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); border-bottom: 1px solid var(--border); padding: 6px 8px; }
+.sc-table td { border-bottom: 1px solid var(--border); padding: 6px 8px; vertical-align: top; color: var(--text); }
+.sc-table th:first-child, .sc-table td:first-child { padding-left: 0; }
+.sc-table th:last-child, .sc-table td:last-child { padding-right: 0; }
+.sc-table .sc-num { text-align: right; white-space: nowrap; }
+.sc-jobs { font-size: 12px; color: var(--text-muted); }
+/* Each model's untimed jobs: the whole list on screen, the first few on paper (the printed
+   cut is ScorecardClient's PRINT_JOB_CAP), so the sheet stays short. */
+.sc-jobs-print { display: none; }
+.sc-note { font-size: 13px; color: var(--text); margin: 0; }
+.sc-foot { font-size: 11px; color: var(--text-muted); margin: 10px 0 0; }
+
+@media print {
+  .sc-doc { border: 0 !important; border-radius: 0; padding: 0 !important; }
+  .sc-block { margin: 10px 0 0; }
+  /* Blocks 1 and 2 are short and stay whole. Block 3 (the build-day list) may flow onto a second
+     sheet: rows never split (.rp-table tr), and its heading stays with what follows. */
+  .sc-block-keep { break-inside: avoid; page-break-inside: avoid; }
+  .sc-block-title, .sc-block > .sc-note { break-after: avoid; page-break-after: avoid; }
+  .sc-block-title { font-size: 11pt; margin: 0 0 4px; }
+  .sc-figures { gap: 8px; margin: 0 0 6px; }
+  .sc-figure-value { font-size: 16pt; }
+  .sc-figure-label { font-size: 8.5pt; }
+  .sc-figure-sub { font-size: 7.5pt; }
+  .sc-note { font-size: 9.5pt; }
+  .sc-jobs { font-size: 7.5pt; line-height: 1.3; }
+  .sc-jobs-screen { display: none; }
+  .sc-jobs-print { display: inline; }
+  .sc-foot { font-size: 8pt; margin: 6px 0 0; }
+}

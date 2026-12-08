@@ -723,13 +723,6 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
   const countedOpIds = new Set(result.operations.map((r) => r.operationId))
   const uncounted = recorded.operations.filter((r) => !countedOpIds.has(r.operationId))
   const uncountedMinutes = recorded.totalMinutes - result.totalMinutes
-  if (uncounted.length > 0) {
-    console.log(
-      '[modelTotalMinutes] not counted —', uncounted.length, 'operation(s) timed against this model',
-      'but not linked to it (model_operations):', uncountedMinutes,
-      uncounted.map((r) => `${r.jobName} / ${r.operationName}: ${r.minutes.toFixed(1)}m`)
-    )
-  }
 
   const rawSumMinutes = times.reduce((sum, t) => sum + (t.total_minutes ?? 0), 0)
   console.log(

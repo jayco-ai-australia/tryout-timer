@@ -1,23 +1,19 @@
 'use client'
 
-import type { RangeableQuery } from '@/lib/supabaseRead'
-import { type TimeParentFlags } from '@/lib/operationTimes'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import { fetchLinksForOperations } from '@/lib/modelOperations'
 import {
-  chunked, fetchLinksForOperations, READ_CHUNK,
-} from '@/lib/modelOperations'
-import { fetchAllChunked } from '@/lib/supabaseRead'
-import { modelsForLine } from '@/lib/lines'
-import {
-  TIME_FLAG_COLUMNS, appliedScope, countsTowardLabour, modelTotalMinutes, onlyCountedTimes, operationProductKey, selectCountedTimes,
+  appliedScope, countsTowardLabour, modelTotalMinutes, operationProductKey,
 } from '@/lib/operationTimes'
 import {
   aggregateCoverage, computeCoverageCombos, estimateOnlyComboKeys, modelCoverageFromCombos, timedOperationProductKeys, type ModelCoverage,
 } from '@/lib/coverage'
 import { fetchFutureBuilds, fmtScheduleDate, todayIsoDate } from '@/lib/schedule'
 import { periodBounds, periodRangeLabel } from '@/lib/periods'
+import { countCollectedTimes } from '@/lib/collectedTimes'
+import { fetchLineCoverageInputs } from '@/lib/lineCoverage'
 import { fmtHours, fmtMinutes } from '@/lib/format'
 import { usePersistedFilter } from '@/lib/useLocalStorage'
 import CollectorsPanel from '@/components/CollectorsPanel'
@@ -249,101 +245,13 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
     setLoading(true)
     setError(null)
     try {
-      // ── 1. The line's models ────────────────────────────────────────────────────────
-      // THE model list for the line in scope — lib/lines, not a products-by-line query. A
-      // pre-assembly line (Chassis, Sew, …) owns no products and inherits the models of the
-      // lines it feeds, so the old filter gave those lines an empty table and a coverage
-      // denominator of zero. Unfiltered ("All production lines") it still means every product.
-      //
-      // Still paged inside the resolver, for the reason this read has always been paged: an
-      // unpaged select stops at PostgREST's 1,000-row cap as a normal 200 with a short array,
-      // dropping models off both the coverage denominator and this table with nothing on screen
-      // to say so. The table's own ordering is applied client-side by sortRows either way.
-      //
-      // NOTE these rows' `production_line_id` is the model's OWN line, which for a pre-assembly
-      // line in scope is the build line it was inherited from. That is exactly what
-      // openModelTotal wants to seed below: Model Total has to open on a line whose model list
-      // actually holds the model.
-      const products = await modelsForLine(supabase, lineId || null)
-      // Cheap early exit: the line changed while this was reading, so everything below it is
-      // work for a scope nobody is looking at any more.
-      if (!isCurrent()) return
+      // ── 1–4. The line's models, applies-list, current times, operations and jobs ─────
+      // lib/lineCoverage, shared with /scorecard so the two screens' job × model coverage is the
+      // same addition over the same rows. The step-by-step notes live there.
+      const inputs = await fetchLineCoverageInputs(supabase, lineId || null, isCurrent)
+      if (!inputs) return
+      const { products, modelOperations, operationTimeModels, operationTimes, operations, jobs } = inputs
       const productIds = products.map((p) => p.id)
-
-      // ── 2. The applies-list, scoped to those models ─────────────────────────────────
-      // Scoped by PRODUCT, not by the operation's line: an operation doesn't have to sit on the
-      // same line as the model it applies to, and often doesn't for imported data. The unit
-      // being counted is "this operation is allocated to this model", so the model decides.
-      // Paged, not just chunked: one 150-model chunk of the applies-list runs to thousands of
-      // rows, well past the 1000-row response cap, and a capped response is a normal 200 with a
-      // short array — the truncation that used to leave this screen's coverage headline at 0%.
-      // See lib/supabaseRead. The order is the table's full primary key, which paging requires.
-      const modelOperations = await fetchAllChunked<{ operation_id: string; product_id: string }>(
-        productIds, READ_CHUNK,
-        (chunk) => supabase
-          .from('model_operations').select('operation_id, product_id').in('product_id', chunk)
-          .order('operation_id').order('product_id'),
-        { table: 'model_operations' }
-      )
-
-      // ── 3. Recorded times for those models, product-first ───────────────────────────
-      // The same chain fetchModelTotal holds itself to: junction → times → operations, filtered
-      // by product_id alone at the top and never re-narrowed by line.
-      const operationTimeModels = await fetchAllChunked<{ operation_time_id: string; product_id: string }>(
-        productIds, READ_CHUNK,
-        (chunk) => supabase
-          .from('operation_time_models').select('operation_time_id, product_id').in('product_id', chunk)
-          .order('operation_time_id').order('product_id'),
-        { table: 'operation_time_models' }
-      )
-
-      // FILTERED to the current records. This screen shows labour totals and nothing about the
-      // history behind them — no run counts, no archived counts — so the archived rows would be
-      // fetched only to be discarded by currentForOperation. superseded_by is still selected: the
-      // helper decides which row is the figure, and handing it rows without the column would have
-      // it guess.
-      //
-      // Retired and hidden records are filtered AT THE QUERY (onlyCountedTimes): this screen only
-      // aggregates. The flags are still selected — the helpers' types require them, and
-      // modelTotalMinutes and computeCoverageCombos apply the same rule again.
-      const timeIds = [...new Set(operationTimeModels.map((tm) => tm.operation_time_id))]
-      const operationTimes = await fetchAllChunked<{ id: string; operation_id: string; total_minutes: number | null; superseded_by: string | null; chassis_id: string | null; is_estimated: boolean; is_active: boolean | null; is_hidden: boolean; operations: TimeParentFlags | null }>(
-        timeIds, READ_CHUNK,
-        (chunk) => onlyCountedTimes(supabase
-          .from('operation_times').select(`id, operation_id, total_minutes, superseded_by, chassis_id, is_estimated, ${TIME_FLAG_COLUMNS}`)
-          .in('id', chunk).is('superseded_by', null))
-          .order('id') as unknown as RangeableQuery<{ id: string; operation_id: string; total_minutes: number | null; superseded_by: string | null; chassis_id: string | null; is_estimated: boolean; is_active: boolean | null; is_hidden: boolean; operations: TimeParentFlags | null }>,
-        { table: 'operation_times' }
-      )
-
-      // ── 4. Operations + jobs, purely to label the labour rows ───────────────────────
-      const opIds = [...new Set([
-        ...modelOperations.map((mo) => mo.operation_id),
-        ...operationTimes.map((t) => t.operation_id),
-      ])]
-      const operations: {
-        id: string; name: string; job_id: string
-        primary_operator_id: string | null; secondary_operator_id: string | null
-      }[] = []
-      for (const chunk of chunked(opIds, READ_CHUNK)) {
-        const { data, error: err } = await supabase
-          .from('operations')
-          .select('id, name, job_id, primary_operator_id, secondary_operator_id')
-          .in('id', chunk).eq('is_active', true)
-        if (err) throw new Error(err.message)
-        operations.push(...(data ?? []) as typeof operations)
-      }
-
-      const jobIds = [...new Set(operations.map((o) => o.job_id).filter(Boolean))]
-      const jobs: { id: string; name: string }[] = []
-      for (const chunk of chunked(jobIds, READ_CHUNK)) {
-        // Identity lookup by id — deliberately NOT filtered to is_active. A retired job still
-        // labels the operations and times that point at it; filtering here would blank the name
-        // on real history rather than hide a row. See the note at the top of lib/jobs.
-        const { data, error: err } = await supabase.from('jobs').select('id, name').in('id', chunk)
-        if (err) throw new Error(err.message)
-        jobs.push(...(data ?? []) as { id: string; name: string }[])
-      }
 
       // ── 5. Coverage, both grains, from one set of rows ──────────────────────────────
       // Job × model is the headline and comes entirely from coverage.ts — the same
@@ -486,23 +394,9 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
       // reconcile by construction rather than by two copies of the arithmetic agreeing.
       const bounds = periodBounds()
       const { todayStart, thisWeekStart, lastWeekStart } = bounds
-      // NOT filtered to the current record: this counts COLLECTION ACTIVITY — how many times
-      // were recorded in a window — not labour content. A run that has since been superseded was
-      // still collected that day, and hiding it would make the week's work shrink retroactively
-      // every time somebody re-measured something.
-      //
-      // Retired and hidden records ARE left out (onlyCountedTimes): these are headline tiles, and
-      // a record excluded from every labour figure is not counted on one either.
-      async function countTimes(fromDate: Date, toDate?: Date): Promise<number> {
-        // selectCountedTimes carries the operation/job join the parent conditions filter on.
-        let q = selectCountedTimes(supabase, 'id', { count: 'exact', head: true })
-          .gte('created_at', fromDate.toISOString())
-        if (toDate) q = q.lt('created_at', toDate.toISOString())
-        if (lineId) q = q.eq('production_line_id', lineId)
-        const { count, error: err } = await q
-        if (err) throw new Error(err.message)
-        return count ?? 0
-      }
+      // The count itself is lib/collectedTimes, shared with /scorecard so the two screens run the
+      // same query: collection activity (superseded runs included), retired and hidden left out.
+      const countTimes = (fromDate: Date, toDate?: Date) => countCollectedTimes(supabase, lineId, fromDate, toDate)
       const [todayCount, weekCount, lastWeekCount] = await Promise.all([
         countTimes(todayStart),
         countTimes(thisWeekStart),

@@ -235,6 +235,7 @@ export default function Nav() {
         { href: '/model-total', label: 'Model Total', icon: <SigmaIcon /> },
         { href: '/labour-matrix', label: 'Labour Matrix', icon: <TableIcon /> },
         { href: '/reports', label: 'Reports', icon: <FileTextIcon /> },
+        { href: '/scorecard', label: 'Scorecard', icon: <PrinterIcon /> },
         { href: '/pre-assembly-coverage', label: 'Pre-Assembly Coverage', icon: <PackageIcon /> },
       ],
     },

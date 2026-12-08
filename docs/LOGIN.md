@@ -92,6 +92,17 @@ Password sign-in, sign-up, forgot/reset password, the Add user password, and `/a
 
 ## Changelog
 
+### 0.2.3 (collection scorecard)
+- New **Reviewing > Scorecard** page (`/scorecard`): a printable collection scorecard for one production line, or all of them, on A4 portrait. Read-only, so viewers can open it too.
+  - **Collection activity:** times collected today, this week (from Monday) and this calendar month. It is the Dashboard's own count, now shared in `src/lib/collectedTimes.ts`, so the two screens can't disagree.
+  - **Gaps remaining:** jobs covered, jobs required, gaps outstanding and coverage % (job x model), then the ten jobs with the most gaps.
+  - **Next build day:** the first day from tomorrow, within 14 days, with vans of the line's models booked (`chassis.dateonline`, the local day). One row per model: vans, coverage % and the jobs with no time yet. On paper each list stops at 8 jobs with "+N more"; on screen it is complete. For a pre-assembly line the date is the online date at the build line it feeds, and the sheet says so. When nothing is booked, the sheet says so in words.
+  - Chassis booked that day with no `product_id` can't be placed on a line. When there are any, a footnote gives the count, which covers every line.
+  - A line saved in the browser that no longer exists falls back to the line the page starts on.
+- The Dashboard reads its coverage inputs and collected counts through the same shared code (`src/lib/lineCoverage.ts`, `src/lib/collectedTimes.ts`). Its figures are unchanged.
+- Model Total no longer logs its "not counted" list to the browser console (a diagnostic left in 0.2.2).
+- Service worker cache bumped to `tryout-timer-v6`. No SQL, no new environment variables. Deploy: `scripts/build-and-swap.sh` in `~/Projects/tryout-timer`.
+
 ### 0.2.2 (labour gate: only operations that apply to a model count)
 - A recorded time now counts toward a model's labour only if its operation applies to that model (a `model_operations` link). This holds for measured and estimated times, in every figure, total and coverage count: Labour Matrix cells and drawer, Model Total, Dashboard, Pre-assembly coverage, Structure Review, Estimate totals, Collect and Add Time. The rule lives in `src/lib/labourScope.ts`.
 - Times on an operation that doesn't apply are still kept and still visible as records. The Labour Matrix drawer shows them as "not counted". Model Total shows a "Not counted: …" line that links to the new **Reports > Uncounted time** page (`/reports/uncounted`), which you can filter by line, measured or estimated, and model.

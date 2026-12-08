@@ -41,6 +41,8 @@ export interface PeriodBounds {
   thisWeekStart: Date
   /** Local midnight on the Monday before that. */
   lastWeekStart: Date
+  /** Local midnight on the 1st of the current calendar month. */
+  thisMonthStart: Date
 }
 
 /**
@@ -59,7 +61,23 @@ export function periodBounds(now: Date = new Date()): PeriodBounds {
   thisWeekStart.setDate(todayStart.getDate() - daysSinceMonday)
   const lastWeekStart = new Date(thisWeekStart)
   lastWeekStart.setDate(thisWeekStart.getDate() - 7)
-  return { todayStart, yesterdayStart, thisWeekStart, lastWeekStart }
+  const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+  return { todayStart, yesterdayStart, thisWeekStart, lastWeekStart, thisMonthStart }
+}
+
+/**
+ * This calendar month so far: from local midnight on the 1st to now. A progress figure, like
+ * "this week", so it is open-ended (`to` null). It is not one of the Collectors panel's
+ * timeframes (COLLECTION_TIMEFRAMES), so it has a function of its own rather than a case in
+ * timeframeWindow. /scorecard reads it.
+ */
+export function thisMonthWindow(bounds: PeriodBounds = periodBounds()): PeriodWindow {
+  return { from: bounds.thisMonthStart, to: null }
+}
+
+/** "1 Dec — today": the window thisMonthWindow counts, in words. */
+export function thisMonthRangeLabel(bounds: PeriodBounds = periodBounds()): string {
+  return `${fmtPeriodDay(bounds.thisMonthStart)} — today`
 }
 
 /** A half-open window over `created_at`: `from` inclusive, `to` exclusive. A null bound is
