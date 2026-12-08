@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { computeCoverageCombos, type CoverageCombo } from './coverage'
 import { listPreAssemblyAreas, loadLineSplit } from './lines'
 import {
-  TIME_FLAG_COLUMNS, currentForOperation, onlyCountedTimes, operationProductKey, type TimeExclusionFlags,
+  TIME_FLAG_COLUMNS, appliedScope, currentForOperation, onlyCountedTimes, operationProductKey, type TimeExclusionFlags,
 } from './operationTimes'
 import { fetchScheduleWindow, type ScheduleWindow } from './schedule'
 import { fetchAllChunked, logSupabaseError, READ_CHUNK, type RangeableQuery } from './supabaseRead'
@@ -252,7 +252,9 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
 
   // The per-(operation, model) labour figure, from the same helper every other surface uses. One
   // pass over everything; the per-area minutes below are lookups into it, not a second rule.
-  const currentByPair = currentForOperation(operationTimes, operationTimeModels)
+  // Gated on the applies-list (lib/labourScope): a time on an operation that doesn't apply to the
+  // model is in no area's minutes, exactly as it is in no Matrix cell or Model Total.
+  const currentByPair = currentForOperation(operationTimes, operationTimeModels, appliedScope(modelOperations))
 
   // ── 5. Partition by area ──────────────────────────────────────────────────────────────────
   const jobIdsByLine = new Map<string, Set<string>>()

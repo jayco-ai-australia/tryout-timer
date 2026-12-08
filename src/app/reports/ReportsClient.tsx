@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { selectIn } from '@/lib/chunkedIn'
 import { logSupabaseError } from '@/lib/supabaseRead'
@@ -307,9 +308,14 @@ export default function ReportsClient({ lines, defaultLineId, initialFilters }: 
             Individual time records — every run as it was collected, not averaged
           </p>
         </div>
-        <button type="button" className="btn-ghost" onClick={handlePrint} disabled={!result}>
-          Print
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {/* Records that count toward nothing because their operation doesn't apply to the
+              model — the other half of "what was recorded" (lib/labourScope). */}
+          <Link href="/reports/uncounted" className="btn-ghost">Uncounted time</Link>
+          <button type="button" className="btn-ghost" onClick={handlePrint} disabled={!result}>
+            Print
+          </button>
+        </div>
       </div>
 
       {/* ── Filters ──────────────────────────────────────────────────────────────────────── */}

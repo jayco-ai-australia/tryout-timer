@@ -2,6 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { chunked, fetchAllChunked, fetchAllRows, logSupabaseError, READ_CHUNK, type RangeableQuery } from './supabaseRead'
 import { selectIn } from './chunkedIn'
 import type { OperationTime, OperationTimeNote } from './types'
+import { appliedScope, inScope, operationProductKey, RECORDED_PAIRS, type LabourScope } from './labourScope'
+
+// The pair key and the labour gate live in lib/labourScope (import-free, so it is unit-tested);
+// re-exported here so existing imports of operationProductKey keep working.
+export { appliedScope, operationProductKey, RECORDED_PAIRS, type LabourScope }
 
 /**
  * The single operation_times module — every screen that reads or writes operation_times
@@ -368,11 +373,6 @@ export function parseCopiedFrom(noteContent: string | null | undefined): string 
   return text.slice(COPIED_NOTE_PREFIX.length).trim() || null
 }
 
-/** Composite key used to look up a stat for a given (operation, product) pair. */
-export function operationProductKey(operationId: string, productId: string): string {
-  return `${operationId}:${productId}`
-}
-
 /**
  * The current labour figure per (operation, product) pair. Replaces averageForOperation, which
  * returned the mean of every run — see OperationTimeStat for why that rule was retired.
@@ -388,14 +388,20 @@ export function operationProductKey(operationId: string, productId: string): str
  *
  * Hidden rows may be handed in (and should be — never filter them at the query); they are
  * dropped by pickCurrent.
+ *
+ * `scope` is REQUIRED (lib/labourScope). A labour figure passes appliedScope(modelOperations):
+ * a pair whose operation is not linked to the model gets no figure at all, measured or estimated,
+ * so it cannot reach a cell, a total or a roll-up. RECORDED_PAIRS is for screens that show an
+ * operation's RECORDS per model, linked or not — never for a figure that is summed.
  */
-export function currentForOperation(times: TimeRow[], timeModels: TimeModelRow[]): Record<string, OperationTimeStat> {
+export function currentForOperation(times: TimeRow[], timeModels: TimeModelRow[], scope: LabourScope): Record<string, OperationTimeStat> {
   const timeById = new Map(times.map((t) => [t.id, t]))
 
   const byPair = new Map<string, TimeRow[]>()
   for (const tm of timeModels) {
     const t = timeById.get(tm.operation_time_id)
     if (!t) continue
+    if (!inScope(scope, t.operation_id, tm.product_id)) continue
     const key = operationProductKey(t.operation_id, tm.product_id)
     const list = byPair.get(key)
     if (list) list.push(t)
@@ -467,8 +473,9 @@ export interface ModelTotalResult {
 }
 
 /**
- * A model's total labour content: for every operation timed against this model, take THE CURRENT
- * RECORD's total_minutes, and sum those across operations.
+ * A model's total labour content: for every operation that APPLIES to this model (scope — see
+ * lib/labourScope) and is timed against it, take THE CURRENT RECORD's figure, and sum those
+ * across operations. A time on an operation not linked to the model is not labour content.
  *
  * This changed. It used to average an operation's runs and sum the averages; it now takes the
  * one record marked current (superseded_by is null) and sums those. Never SUM(total_minutes)
@@ -488,10 +495,12 @@ export function modelTotalMinutes(input: {
   jobs: { id: string; name: string }[]
   operationTimes: TimeRow[]
   operationTimeModels: TimeModelRow[]
+  /** appliedScope(model_operations) for a labour total. Required: see lib/labourScope. */
+  scope: LabourScope
 }): ModelTotalResult {
-  const { productId, operations, jobs, operationTimes, operationTimeModels } = input
+  const { productId, operations, jobs, operationTimes, operationTimeModels, scope } = input
 
-  const pairStats = currentForOperation(operationTimes, operationTimeModels)
+  const pairStats = currentForOperation(operationTimes, operationTimeModels, scope)
   const jobNameById = new Map(jobs.map((j) => [j.id, j.name]))
 
   const rows: ModelTotalOperationRow[] = []
@@ -527,6 +536,13 @@ export interface ModelTotalFetchResult extends ModelTotalResult {
     operationTimesFoundCount: number
     rawSumMinutes: number
   }
+  /**
+   * Current records against this model whose operation does NOT apply to it (no model_operations
+   * row) — recorded, and not counted: in neither totalMinutes nor operations. Same row shape,
+   * figures from the same rule (RECORDED_PAIRS), so a caller can name them ("42.0m recorded on an
+   * operation that doesn't apply — not counted") and an unlink can still reach their runs.
+   */
+  uncounted: ModelTotalOperationRow[]
   /** The same product_id-first rows this function used internally (hop 2's operation_times,
    * hop 3's operations, and the junction links from hop 1) — exposed so a caller computing
    * "which jobs are covered for this model" (e.g. coverage.ts's computeCoverageCombos) can use
@@ -551,6 +567,8 @@ export interface ModelTotalFetchResult extends ModelTotalResult {
     /** is_active rides along so a caller can HIDE a retired job without losing its label —
      * the read itself stays unfiltered (see below). */
     jobs: { id: string; name: string; production_line_id: string | null; is_active: boolean }[]
+    /** model_operations WHERE product_id — the applies-list the total was gated on. */
+    modelOperations: { operation_id: string; product_id: string }[]
   }
 }
 
@@ -585,6 +603,15 @@ export interface ModelTotalFetchResult extends ModelTotalResult {
 export async function fetchModelTotal(supabase: SupabaseClient, productId: string): Promise<ModelTotalFetchResult> {
   console.log('[modelTotalMinutes] resolvedProductId =', productId)
 
+  // Hop 0: the applies-list. A time only counts if its operation is linked to this model
+  // (lib/labourScope), so the gate is read before anything is summed. Paged: a model on a big
+  // line applies to hundreds of operations, and a capped read would drop real labour silently.
+  const modelOperations = await fetchAllRows<{ operation_id: string; product_id: string }>(
+    () => supabase.from('model_operations').select('operation_id, product_id').eq('product_id', productId)
+      .order('operation_id'),
+    { table: 'model_operations' },
+  )
+
   // Hop 1: the junction, filtered ONLY by product_id.
   const { data: links, error: linksError } = await supabase
     .from('operation_time_models')
@@ -609,9 +636,9 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
       'this hop, not a downstream averaging bug.'
     )
     return {
-      totalMinutes: 0, operations: [],
+      totalMinutes: 0, operations: [], uncounted: [],
       diagnostics: { resolvedProductId: productId, junctionLinkCount: 0, sampleOperationTimeIds: [], operationTimesFoundCount: 0, rawSumMinutes: 0 },
-      raw: { operations: [], operationTimes: [], operationTimeModels: [], jobs: [] },
+      raw: { operations: [], operationTimes: [], operationTimeModels: [], jobs: [], modelOperations },
     }
   }
 
@@ -686,10 +713,23 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
     return res
   })
 
-  // Hop 4: group by operation_id, take each operation's CURRENT record, sum those —
-  // modelTotalMinutes itself, unchanged; this function only fixes *what* gets fed into it.
+  // Hop 4: group by operation_id, take each operation's CURRENT record, sum those over the
+  // operations that APPLY to this model — modelTotalMinutes itself; this function only fixes
+  // *what* gets fed into it. The same rows under RECORDED_PAIRS give every figure, linked or not;
+  // the difference is the uncounted list.
   const linkRows: TimeModelRow[] = timeIds.map((id) => ({ operation_time_id: id, product_id: productId }))
-  const result = modelTotalMinutes({ productId, operations, jobs, operationTimes: times, operationTimeModels: linkRows })
+  const result = modelTotalMinutes({ productId, operations, jobs, operationTimes: times, operationTimeModels: linkRows, scope: appliedScope(modelOperations) })
+  const recorded = modelTotalMinutes({ productId, operations, jobs, operationTimes: times, operationTimeModels: linkRows, scope: RECORDED_PAIRS })
+  const countedOpIds = new Set(result.operations.map((r) => r.operationId))
+  const uncounted = recorded.operations.filter((r) => !countedOpIds.has(r.operationId))
+  const uncountedMinutes = recorded.totalMinutes - result.totalMinutes
+  if (uncounted.length > 0) {
+    console.log(
+      '[modelTotalMinutes] not counted —', uncounted.length, 'operation(s) timed against this model',
+      'but not linked to it (model_operations):', uncountedMinutes,
+      uncounted.map((r) => `${r.jobName} / ${r.operationName}: ${r.minutes.toFixed(1)}m`)
+    )
+  }
 
   const rawSumMinutes = times.reduce((sum, t) => sum + (t.total_minutes ?? 0), 0)
   console.log(
@@ -717,10 +757,11 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
   const archivedMinutes = times
     .filter((t) => countsTowardLabour(t) && t.superseded_by != null)
     .reduce((sum, t) => sum + (t.total_minutes ?? 0), 0)
-  const unaccounted = rawSumMinutes - currentMinutes - archivedMinutes - hiddenMinutes
+  const unaccounted = rawSumMinutes - currentMinutes - uncountedMinutes - archivedMinutes - hiddenMinutes
   console.log(
     '[modelTotalMinutes] TOTAL (current record per operation, summed):', currentMinutes,
     '— archived history not counted:', archivedMinutes,
+    '— unapplied operations not counted:', uncountedMinutes,
     '— retired/hidden records not counted:', hiddenMinutes,
     '— raw SUM(total_minutes) over every row, for comparison:', rawSumMinutes
   )
@@ -741,6 +782,7 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
 
   return {
     ...result,
+    uncounted,
     diagnostics: {
       resolvedProductId: productId,
       junctionLinkCount: timeIds.length,
@@ -753,6 +795,7 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
       operationTimes: times.map((t) => ({ id: t.id, operation_id: t.operation_id, is_estimated: t.is_estimated, is_active: t.is_active, is_hidden: t.is_hidden, operations: t.operations })),
       operationTimeModels: linkRows,
       jobs: jobs.map((j) => ({ id: j.id, name: j.name, production_line_id: j.production_line_id, is_active: j.is_active })),
+      modelOperations,
     },
   }
 }
@@ -987,9 +1030,11 @@ export async function fetchChassislessState(
   const NEW = '__this-save__'
   const newRow: TimeRow = { is_active: true, is_hidden: false, operations: LIVE_PARENTS, id: NEW, operation_id: operationId, total_minutes: totalMinutes, superseded_by: null, chassis_id: null, created_at: '9999' }
   const figure = (rs: TimeRow[], ls: TimeModelRow[], productId: string) =>
-    currentForOperation(rs, ls)[operationProductKey(operationId, productId)]?.minutes ?? null
+    currentForOperation(rs, ls, RECORDED_PAIRS)[operationProductKey(operationId, productId)]?.minutes ?? null
 
-  const now = currentForOperation(rows, links)
+  // RECORDED_PAIRS: the guard asks what THIS pair's own figure is now and would become — a
+  // question about its records, asked before a save, whether or not the pair is linked yet.
+  const now = currentForOperation(rows, links, RECORDED_PAIRS)
   const onModel = new Map<string, OperationTimeWithModels[]>()
   for (const t of times) {
     if (t.chassis_id != null || t.superseded_by != null || t.total_minutes == null || !countsTowardLabour(t)) continue

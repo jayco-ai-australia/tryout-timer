@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchAllChunked, fetchAllRows, READ_CHUNK, type RangeableQuery } from './supabaseRead'
 import {
-  TIME_FLAG_COLUMNS, currentForOperation, fetchOperationTimeModelLinks, onlyCountedTimes, operationProductKey,
+  TIME_FLAG_COLUMNS, appliedScope, currentForOperation, fetchOperationTimeModelLinks, onlyCountedTimes, operationProductKey,
   type TimeRow,
 } from './operationTimes'
 import { fetchLinksForOperations } from './modelOperations'
@@ -20,7 +20,9 @@ import { groupSectionsByTeam, isSectionTray } from './sections'
  *
  *   Minutes   the AVERAGE of the operation's per-model figures — typical labour per van. Job and
  *             section minutes are the sum of their operations' averages: a typical van's job.
- *   Models    how many models have a figure (and, beside it, how many the operation is linked to)
+ *   Models    how many LINKED models have a figure (and, beside it, how many the operation is
+ *             linked to). A time on a model the operation isn't linked to is not counted
+ *             (lib/labourScope), so Models can never exceed the linked count.
  *   Times     how many distinct recordings make up those figures (stat.recordIds), so one record
  *             linked to forty models is one recording, not forty
  *
@@ -160,7 +162,10 @@ export async function fetchStructureReview(
   // The figures: one per (operation, model), from the shared rule. Then, per operation, the
   // average of its figures and the distinct recordings behind them.
   const timeModels = await fetchOperationTimeModelLinks(supabase, timeRows.map((t) => t.id))
-  const stats = currentForOperation(timeRows, timeModels)
+  // Gated on the applies-list (lib/labourScope): only models the operation is LINKED to give it a
+  // figure, so a time recorded against a model the operation doesn't apply to is neither in the
+  // average nor in the Models/Times counts.
+  const stats = currentForOperation(timeRows, timeModels, appliedScope(links))
   const operationOf = new Map(timeRows.map((t) => [t.id, t.operation_id]))
   const pairKeysByOp = new Map<string, Set<string>>()
   for (const tm of timeModels) {

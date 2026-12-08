@@ -92,6 +92,12 @@ Password sign-in, sign-up, forgot/reset password, the Add user password, and `/a
 
 ## Changelog
 
+### 0.2.2 (labour gate: only operations that apply to a model count)
+- A recorded time now counts toward a model's labour only if its operation applies to that model (a `model_operations` link). This holds for measured and estimated times, in every figure, total and coverage count: Labour Matrix cells and drawer, Model Total, Dashboard, Pre-assembly coverage, Structure Review, Estimate totals, Collect and Add Time. The rule lives in `src/lib/labourScope.ts`.
+- Times on an operation that doesn't apply are still kept and still visible as records. The Labour Matrix drawer shows them as "not counted". Model Total shows a "Not counted: …" line that links to the new **Reports > Uncounted time** page (`/reports/uncounted`), which you can filter by line, measured or estimated, and model.
+- Summed figures only go down or stay the same. Checked on live data on 8 Dec 2026: 56 Caravan model totals and 93 Matrix cells drop by 0.8m at most, and nothing rises. Structure Review averages can rise, because a per-model average no longer includes 0.1m placeholders on unlinked models (Caravan 5,940.9 → 6,021.9). That was accepted.
+- Service worker cache bumped to `tryout-timer-v5`. No SQL, no new environment variables. Deploy: `scripts/build-and-swap.sh` in `~/Projects/tryout-timer`.
+
 ### 0.2.1 (access pages come from login.jayco.ai)
 - The app no longer draws "No access yet", "Access removed" or "Signed out". Pending people are redirected (302) to `https://login.jayco.ai/no-access?app=jmotion.jayco.ai`, blocked people to `/removed?app=jmotion.jayco.ai`, and Sign out clears the Supabase session and goes to `/logout?app=jmotion.jayco.ai`. All three URLs come from `JAYCO_LOGIN_URL` and `JAYCO_APP_URL`.
 - `/pending` is a plain redirect to `/no-access` (old bookmarks); its page and the `CheckAgain` component are gone. The old 403 "access has been removed" page is gone.

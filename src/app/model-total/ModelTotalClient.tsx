@@ -250,7 +250,7 @@ function TimesSheetHead({
       <p className="rp-meta">
         <strong>{fmtMinutes(totalMinutes)}m</strong> ({fmtHours(totalMinutes)}h)
         {' · '}coverage <strong>{jobsTimed} / {jobsRequired}</strong> jobs timed
-        {' · '}the sum of each operation’s current recorded time
+        {' · '}the sum of each operation’s current recorded time, for the operations that apply to this model
       </p>
       {printedAt && <p className="rp-meta">Printed {printedAt}</p>}
     </div>
@@ -567,8 +567,9 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
    *
    * Both halves are needed and neither is a superset of the other: requiredJobs covers what
    * model_operations says APPLIES to the model, and fetchModelTotal's jobs cover what has been
-   * TIMED against it. A job whose applies-list row was removed while its recorded times stayed
-   * exists only in the second; a job that applies but has never been timed only in the first.
+   * TIMED against it. A job timed only on operations that don't apply exists only in the second
+   * (its minutes aren't counted, but it still needs a line); a job that applies but has never
+   * been timed only in the first.
    * A job missing from this map would be attributed to no line and would drop out of both halves
    * of the split, so the map is built from the union rather than from whichever list is handy.
    */
@@ -656,10 +657,11 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
 
     const inputs = {
       operations: scopedOperations as CoverageOperationInput[],
+      modelOperations: requiredModelOps,
       operationTimes: modelTotal?.raw.operationTimes ?? [],
       operationTimeModels: modelTotal?.raw.operationTimeModels ?? [],
     }
-    const combos = computeCoverageCombos({ ...inputs, modelOperations: requiredModelOps })
+    const combos = computeCoverageCombos(inputs)
       .filter((c) => c.productId === productId)
     // Of the timed jobs, those timed ONLY by estimates — said beside the coverage, never taken
     // out of it (lib/coverage's estimateOnlyComboKeys, over the same inputs).
@@ -747,6 +749,15 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
    * not three.
    */
   const visibleTotalMinutes = useMemo(() => jobGroups.reduce((sum, g) => sum + g.subtotal, 0), [jobGroups])
+
+  /** Recorded against this model on operations that DON'T apply to it — in none of the figures
+   * above (lib/labourScope). Named under the headline, under the same job filter, so a total that
+   * dropped when the drift rule went is explained on the page rather than looking like lost work. */
+  const uncountedVisible = useMemo(
+    () => (modelTotal?.uncounted ?? []).filter((r) => jobPassesFilter(r.jobId)),
+    [modelTotal, jobPassesFilter],
+  )
+  const uncountedMinutes = uncountedVisible.reduce((sum, r) => sum + r.minutes, 0)
 
 
   /**
@@ -1202,14 +1213,16 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
 
   /**
    * Every operation of a job that this model has anything to do with — the union of what the
-   * model REQUIRES (requiredOps, the applies-list) and what it has TIMED (result.operations).
-   * The two can drift: a run whose applies-list row was removed elsewhere still counts minutes
-   * for the model, and an unlink that only covered the required set would leave it counting.
+   * model REQUIRES (requiredOps, the applies-list), what it has TIMED and counted
+   * (result.operations) and what is timed but NOT counted because the operation doesn't apply
+   * (modelTotal.uncounted). Unlinking the job detaches those last runs too, so they don't linger
+   * on /reports/uncounted for a job this model no longer does.
    */
   function operationIdsForJob(jobId: string): string[] {
     const ids = new Set<string>()
     for (const o of requiredOps) if (o.job_id === jobId) ids.add(o.id)
     for (const r of result.operations) if (r.jobId === jobId) ids.add(r.operationId)
+    for (const r of modelTotal?.uncounted ?? []) if (r.jobId === jobId) ids.add(r.operationId)
     return [...ids]
   }
 
@@ -1438,8 +1451,16 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
                   performs — see OperationTimeStat in lib/operationTimes for why it changed. */}
               <div className="stat-card-sub">
                 {fmtHours(visibleTotalMinutes)}h · the sum of each operation’s current recorded
-                time{scopeClause}
+                time{scopeClause}, for the operations that apply to this model
               </div>
+              {uncountedVisible.length > 0 && productId && (
+                <div className="stat-card-sub" style={{ marginTop: 6 }}>
+                  Not counted: {fmtMinutes(uncountedMinutes)}m recorded on{' '}
+                  {plural(uncountedVisible.length, 'operation')} that {uncountedVisible.length === 1 ? 'doesn’t' : 'don’t'} apply
+                  to this model ({uncountedVisible.map((r) => `${r.jobName} · ${r.operationName}`).join('; ')}).{' '}
+                  <Link href={`/reports/uncounted?model=${encodeURIComponent(productId)}`}>See uncounted time</Link>
+                </div>
+              )}
             </div>
             <div className="stat-card">
               <div className="stat-card-label">Coverage{scopeLabel && <> · {scopeLabel}</>}</div>

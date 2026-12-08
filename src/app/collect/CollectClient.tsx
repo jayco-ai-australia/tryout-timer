@@ -26,7 +26,7 @@ import {
   type CompleteTimerResult, type StartTimerChoice,
 } from '@/components/TimerRail'
 import {
-  addOperationTimeNote, currentForOperation, historyLabel, operationProductKey, recordOperationTime,
+  addOperationTimeNote, appliedScope, currentForOperation, historyLabel, operationProductKey, recordOperationTime,
   type OperationTimeStat,
 } from '@/lib/operationTimes'
 import { fetchLinksForOperations } from '@/lib/modelOperations'
@@ -500,7 +500,9 @@ export default function CollectClient({ lines, userId }: Props) {
 
       // currentForOperation keys by "operationId:productId"; this pane is scoped to one
       // operation, so remap down to plain product ids for the row lookup.
-      const pairStats = currentForOperation(times, timeModels)
+      // Gated on the same applies-list the rows come from (lib/labourScope), so a model's badge
+      // here is the figure that counts toward it — never a time on a pair that doesn't apply.
+      const pairStats = currentForOperation(times, timeModels, appliedScope(links))
       const stats: Record<string, OperationTimeStat> = {}
       const sources: Record<string, FigureSource> = {}
       const estimatedIds = estimatedTimeIds(times)

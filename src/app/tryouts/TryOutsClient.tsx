@@ -26,7 +26,7 @@ import {
   unlinkOperationsFromModels, READ_CHUNK,
 } from '@/lib/modelOperations'
 import {
-  addOperationTimeNote, currentByOperation, currentForOperation, deleteOperationTime, historyLabel,
+  RECORDED_PAIRS, addOperationTimeNote, currentByOperation, currentForOperation, deleteOperationTime, historyLabel,
   fetchLinkedProductIds, fetchOperationTimeNotes, recordOperationTime, updateOperationTimeMinutes,
   UnlinkedOperationError, type OperationTimeStat,
 } from '@/lib/operationTimes'
@@ -2847,7 +2847,9 @@ async function fetchTimedLog(
   if (scope === 'van') {
     statByOperation = currentByOperation(times)
   } else if (van.productId) {
-    const byPair = currentForOperation(times, timeModels)
+    // RECORDED_PAIRS: the van log lists this van's RECORDS and the figure each operation's
+    // records make for the van's model — a record view, not a labour total (lib/labourScope).
+    const byPair = currentForOperation(times, timeModels, RECORDED_PAIRS)
     for (const [key, stat] of Object.entries(byPair)) {
       const [operationId, productId] = key.split(':')
       if (productId === van.productId) statByOperation[operationId] = stat

@@ -28,7 +28,7 @@ import {
  * ── It never refuses because times exist ───────────────────────────────────────────────────
  * Times ARE the awkward case: a model carrying minutes from work it does not do is exactly what
  * this exists to fix. So instead of blocking, it NAMES every run it will detach — date, operation,
- * minutes — and says per run whether it ends up attached to nothing or still counts for another
+ * minutes — and says per run whether it ends up attached to nothing or still linked to another
  * model. "3 time records" would not let anyone check that the right three are about to move.
  *
  * ── Reversibility, stated asymmetrically because it is asymmetric ───────────────────────────
@@ -138,7 +138,9 @@ export default function ModelUnlinkConfirm({
                   <span style={{ flexShrink: 0, fontWeight: 600, color: t.becomesUnattached ? 'var(--amber)' : 'var(--text-muted)' }}>
                     {t.becomesUnattached
                       ? 'becomes unattached'
-                      : `${t.hidden || t.retired ? 'still linked to' : 'still counts for'} ${t.otherModels.join(', ')}`}
+                      // "linked to", not "counts for": a run counts for another model only where its
+                      // operation applies to that model too (lib/labourScope), which this list doesn't check.
+                      : `still linked to ${t.otherModels.join(', ')}`}
                   </span>
                 </div>
               ))}

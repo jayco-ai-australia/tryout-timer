@@ -14,7 +14,7 @@ import DuplicateJobsDrawer from '@/components/DuplicateJobsDrawer'
 import OperationEditDrawer from '@/components/OperationEditDrawer'
 import OperatorAssign from '@/components/OperatorAssign'
 import {
-  TIME_FLAG_COLUMNS, currentForOperation, fetchOperationTimeNotes, historyLabel, onlyCountedTimes, operationProductKey,
+  RECORDED_PAIRS, TIME_FLAG_COLUMNS, currentForOperation, fetchOperationTimeNotes, historyLabel, onlyCountedTimes, operationProductKey,
   type OperationTimeStat,
 } from '@/lib/operationTimes'
 import { fmtDate, fmtMinutes } from '@/lib/format'
@@ -1715,7 +1715,11 @@ function OperationCoverageTimesPanel({
             id: t.id, operation_id: operationId, total_minutes: t.total_minutes,
             superseded_by: t.superseded_by, chassis_id: t.chassis_id, is_active: t.is_active, is_hidden: t.is_hidden, operations: t.operations, created_at: t.created_at,
           })),
-          timeModels
+          timeModels,
+          // RECORDED_PAIRS: this pane manages the operation's RECORDS per model, and lists the
+          // timed-but-unlinked models too (after the linked ones) so their runs can be reached.
+          // Those figures are not counted anywhere (lib/labourScope); the group's `linked` says so.
+          RECORDED_PAIRS,
         )
 
         const timesByProduct = new Map<string, CollectedTimeRow[]>()

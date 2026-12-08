@@ -11,7 +11,7 @@ import {
 import { fetchAllChunked } from '@/lib/supabaseRead'
 import { modelsForLine } from '@/lib/lines'
 import {
-  TIME_FLAG_COLUMNS, countsTowardLabour, modelTotalMinutes, onlyCountedTimes, operationProductKey, selectCountedTimes,
+  TIME_FLAG_COLUMNS, appliedScope, countsTowardLabour, modelTotalMinutes, onlyCountedTimes, operationProductKey, selectCountedTimes,
 } from '@/lib/operationTimes'
 import {
   aggregateCoverage, computeCoverageCombos, estimateOnlyComboKeys, modelCoverageFromCombos, timedOperationProductKeys, type ModelCoverage,
@@ -356,7 +356,9 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
         operationTimeModels,
       })
       const aggregate = aggregateCoverage(combos)
-      const estimatedCombos = estimateOnlyComboKeys(combos, { operations, operationTimes, operationTimeModels }).size
+      const estimatedCombos = estimateOnlyComboKeys(combos, { operations, modelOperations, operationTimes, operationTimeModels }).size
+      // The labour gate for the priority minutes below — built once (lib/labourScope).
+      const labourScope = appliedScope(modelOperations)
       const perModel = modelCoverageFromCombos(combos)
 
       // ── TEMPORARY coverage diagnostics — remove once confirmed ──────────────────────
@@ -371,6 +373,9 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
           const j = jobIdByOperationId.get(t.operation_id)
           if (j) jobIdByTimeId.set(t.id, j)
         }
+        // mirrors computeCoverageCombos' gate too: only a time on an operation linked to the model
+        const linkedPairs = new Set(modelOperations.map((mo) => operationProductKey(mo.operation_id, mo.product_id)))
+        const opByTimeId = new Map(operationTimes.map((t) => [t.id, t.operation_id]))
         const requiredKeys = new Set<string>()
         for (const mo of modelOperations) {
           const j = jobIdByOperationId.get(mo.operation_id)
@@ -379,7 +384,8 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
         const timedKeys = new Set<string>()
         for (const tm of operationTimeModels) {
           const j = jobIdByTimeId.get(tm.operation_time_id)
-          if (j) timedKeys.add(`${j}:${tm.product_id}`)
+          const op = opByTimeId.get(tm.operation_time_id)
+          if (j && op && linkedPairs.has(operationProductKey(op, tm.product_id))) timedKeys.add(`${j}:${tm.product_id}`)
         }
         const intersect = [...timedKeys].filter((k) => requiredKeys.has(k))
         console.log('[coverage] line:', lineId || '(all)', {
@@ -446,13 +452,15 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
         const entry = future.byProductId.get(product.id)
         const cov = byProductId.get(product.id)
         // The shared "current record per operation, then sum" helper — never a raw
-        // SUM(total_minutes), which would count every superseded run as extra labour content.
+        // SUM(total_minutes), which would count every superseded run as extra labour content —
+        // over the operations that apply to the model only, as /model-total sums them.
         const total = modelTotalMinutes({
           productId: product.id,
           operations,
           jobs,
           operationTimes,
           operationTimeModels,
+          scope: labourScope,
         })
         const futureBuilds = entry?.futureBuilds ?? 0
         return {

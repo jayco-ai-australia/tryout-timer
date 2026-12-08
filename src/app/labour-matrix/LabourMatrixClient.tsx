@@ -5,7 +5,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
-  TIME_FLAG_COLUMNS, currentForOperation, jobCompleteness, onlyCountedTimes, operationProductKey,
+  RECORDED_PAIRS, TIME_FLAG_COLUMNS, appliedScope, currentForOperation, jobCompleteness, onlyCountedTimes, operationProductKey,
   type JobCompleteness, type OperationTimeStat, type TimeExclusionFlags,
 } from '@/lib/operationTimes'
 import { computeCoverageCombos, coverageComboKey, estimateOnlyComboKeys, type CoverageCombo } from '@/lib/coverage'
@@ -38,7 +38,10 @@ import type { Product, ProductionLine, UserRole } from '@/lib/types'
  * Two rules govern every cell, and this screen owns neither of them:
  *
  *   WHAT A FIGURE IS   an operation's labour is its CURRENT record (superseded_by is null), and
- *                      a job's figure is the plain sum of its operations' current records.
+ *                      a job's figure is the plain sum of its operations' current records —
+ *                      over the operations that APPLY to the model (model_operations) only. A
+ *                      time on an operation not linked to the model is recorded, not counted:
+ *                      in no cell, row total, roll-up, coverage or printout (lib/labourScope).
  *                      That comes from lib/operationTimes' currentForOperation — the same
  *                      per-(operation, product) lookup /model-total, /collect, /setup and
  *                      /dashboard all read. Runs are never averaged; that rule is retired.
@@ -66,10 +69,9 @@ interface MatrixCell {
   minutes: number
   /** How many of the job's operations have a current record for this model… */
   timedOps: number
-  /** …out of how many the pair involves at all: the union of "required via model_operations"
-   * and "has a recorded time". The union, not the required set, for the same reason
-   * /model-total takes it — a run whose applies-list row was removed elsewhere still counts
-   * minutes, and a denominator that ignored it would call a partial job complete. */
+  /** …out of how many of the job's operations apply to this model (model_operations). Only
+   * those can be timed in the labour sense: a time on an unlinked operation is not counted
+   * (lib/labourScope), so it is in neither the numerator nor this denominator. */
   totalOps: number
   /** Whether the job applies to this model at all. False renders BLANK, never 0. */
   applies: boolean
@@ -227,8 +229,12 @@ interface MatrixSource {
    * stats map is keyed by a string this screen must not take apart. */
   operationTimes: TimeRow[]
   operationTimeModels: TimeModelRow[]
-  /** Keyed `operationId:productId` by lib/operationTimes' own key function. */
+  /** Keyed `operationId:productId` by lib/operationTimes' own key function. LABOUR figures:
+   * appliedScope, so a pair whose operation isn't linked to the model has no entry. */
   stats: Record<string, OperationTimeStat>
+  /** The same rows under RECORDED_PAIRS — every pair's figure, linked or not. ONLY for the cell
+   * drawer, which shows an unlinked operation's recorded time as "not counted"; never summed. */
+  recordedStats: Record<string, OperationTimeStat>
   /** lib/coverage's (job, model) applicability + covered flags. */
   combos: CoverageCombo[]
   /** The covered combos covered ONLY by estimates — lib/coverage's estimateOnlyComboKeys. The
@@ -242,7 +248,7 @@ interface MatrixSource {
 
 const EMPTY_SOURCE: MatrixSource = {
   products: [], feedTargetIds: [], jobs: [], sections: [], operations: [], modelOperations: [],
-  operationTimes: [], operationTimeModels: [], stats: {}, combos: [], estimateOnlyKeys: new Set(), teams: [],
+  operationTimes: [], operationTimeModels: [], stats: {}, recordedStats: {}, combos: [], estimateOnlyKeys: new Set(), teams: [],
   futureByProductId: new Map(),
 }
 
@@ -520,9 +526,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         if (!isCurrent()) return
 
         // ── 4. Operations, to reach their jobs ──────────────────────────────────────────
-        // The union of what the models REQUIRE and what they have TIMED. The two can drift — a
-        // run whose applies-list row was removed elsewhere still counts minutes — and an
-        // operation set built from either half alone would lose one of those cases.
+        // The union of what the models REQUIRE and what they have TIMED. Only the required half
+        // counts as labour (lib/labourScope), but the timed half is still read: the cell drawer
+        // shows an unlinked operation's recorded time as "not counted", and needs its job.
         //
         // is_active = true, matching fetchModelTotal hop 3 exactly: a retired operation has had
         // its times moved onto its keeper by the merge, so it contributes nothing, and excluding
@@ -611,7 +617,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         // (operation, product) pair; computeCoverageCombos returns one (job, model) combo per
         // pair declared through model_operations, flagged covered where a time exists. Every
         // cell below is an addition over these two answers and nothing else.
-        const stats = currentForOperation(operationTimes, operationTimeModels)
+        // Labour figures only for pairs the applies-list declares (lib/labourScope).
+        const stats = currentForOperation(operationTimes, operationTimeModels, appliedScope(modelOperations))
+        const recordedStats = currentForOperation(operationTimes, operationTimeModels, RECORDED_PAIRS)
         const combos = computeCoverageCombos({
           operations,
           modelOperations,
@@ -620,12 +628,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         })
         // Alongside coverage, not instead of it: which covered combos would be gaps again
         // without the estimates. Same rows, same countsTowardLabour underneath.
-        const estimateOnlyKeys = estimateOnlyComboKeys(combos, { operations, operationTimes, operationTimeModels })
+        const estimateOnlyKeys = estimateOnlyComboKeys(combos, { operations, modelOperations, operationTimes, operationTimeModels })
 
         if (!isCurrent()) return
         setSource({
           products, feedTargetIds, jobs, sections, operations, modelOperations,
-          operationTimes, operationTimeModels, stats, combos, estimateOnlyKeys, teams,
+          operationTimes, operationTimeModels, stats, recordedStats, combos, estimateOnlyKeys, teams,
           futureByProductId: future.byProductId,
         })
         loadedLineRef.current = lineId
@@ -1002,8 +1010,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     // `timedPairs` is rebuilt from the same two arrays currentForOperation was handed, so a pair
     // can only reach here if the helper has a figure for it — operationTimes was filtered to
     // current records, so a superseded run's junction row resolves to no stat and falls out. A
-    // HIDDEN run falls out the same way: currentForOperation gives its pair no stat, so the
-    // `if (!stat) continue` below is what keeps it out of timedOps and minutes.
+    // HIDDEN run falls out the same way, and so does a run on an operation that does NOT APPLY to
+    // the model: `stats` was built with appliedScope, so currentForOperation gives that pair no
+    // stat, and the `if (!stat) continue` below keeps it out of timedOps and minutes.
     for (const { operationId, productId } of timedPairs) {
       const stat = source.stats[operationProductKey(operationId, productId)]
       if (!stat) continue
@@ -1025,16 +1034,16 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
 
     const out = new Map<string, MatrixCell>()
     for (const [key, a] of acc) {
-      const union = new Set([...a.required, ...a.timed])
       out.set(key, {
         minutes: a.minutes,
+        // timed ⊆ required by construction (stats is gated to linked pairs), so the cell reads
+        // "2 of 2" for a job whose third operation has a time but doesn't apply.
         timedOps: a.timed.size,
-        totalOps: union.size,
-        // `|| a.timed.size > 0` is the drift case /model-total also honours: a model with
-        // recorded minutes for a job whose applies-list row was removed elsewhere still counts
-        // those minutes in its total, so the cell has to show them rather than print a blank
-        // over a number that is in the row total beside it.
-        applies: appliesKeys.has(key) || a.timed.size > 0,
+        totalOps: a.required.size,
+        // No drift case any more: a job applies through its linked operations and nothing else.
+        // A time recorded against a job none of whose operations apply leaves the cell BLANK,
+        // and it is in no total either — /reports/uncounted lists it.
+        applies: appliesKeys.has(key),
         estimatedOps: a.estimated,
       })
     }
@@ -1340,16 +1349,17 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     return ids
   }, [source.modelOperations, cellTarget])
 
-  /** The CURRENT figure for (operation, the open cell's model) — asked of lib/operationTimes' stats
-   * map by its own key function, exactly as the cells are. null means nothing is timed, which is
-   * not the same as zero. */
+  /** The CURRENT recorded figure for (operation, the open cell's model) — asked of the RECORDED
+   * stats map by its own key function. For a linked operation it is the figure in the cell; for
+   * an unlinked one it is a time that is recorded and NOT counted, which the drawer says. null
+   * means nothing is timed, which is not the same as zero. */
   const targetMinutesFor = useCallback(
     (operationId: string): number | null => {
       if (!cellTarget) return null
-      const stat = source.stats[operationProductKey(operationId, cellTarget.productId)]
+      const stat = source.recordedStats[operationProductKey(operationId, cellTarget.productId)]
       return stat ? stat.minutes : null
     },
-    [source.stats, cellTarget],
+    [source.recordedStats, cellTarget],
   )
 
   const cellFor = useCallback(

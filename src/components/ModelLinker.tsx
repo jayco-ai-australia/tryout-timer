@@ -7,7 +7,7 @@ import { selectIn } from '@/lib/chunkedIn'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import {
-  addOperationTimeNote, currentForOperation, deleteOperationTimeNote, fetchOperationTimeNotes, historyLabel,
+  RECORDED_PAIRS, addOperationTimeNote, currentForOperation, deleteOperationTimeNote, fetchOperationTimeNotes, historyLabel,
   operationProductKey, recordOperationTime, updateOperationTimeNote, type OperationTimeStat,
 } from '@/lib/operationTimes'
 import { linkOperationsToModels, unlinkOperationsFromModels } from '@/lib/modelOperations'
@@ -447,7 +447,9 @@ export default function ModelLinker({ operationId, operationName, productionLine
       id: t.id, operation_id: operationId, total_minutes: t.total_minutes,
       superseded_by: t.superseded_by, chassis_id: t.chassis_id, is_active: t.is_active, is_hidden: t.is_hidden, operations: t.operations, created_at: t.created_at,
     }))
-    const pairStats = currentForOperation(rawTimes, timeModels)
+    // RECORDED_PAIRS: the linker shows each model's recorded figure beside its tick, linked or not,
+    // so ticking a model with an existing time shows what will start to count (lib/labourScope).
+    const pairStats = currentForOperation(rawTimes, timeModels, RECORDED_PAIRS)
     const nextStats: Record<string, OperationTimeStat> = {}
     for (const p of prodRows ?? []) {
       const s = pairStats[operationProductKey(operationId, p.id)]

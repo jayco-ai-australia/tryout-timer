@@ -12,8 +12,10 @@
  * For a job J: requiredModels(J) is the distinct set of products linked, via
  * model_operations, to any operation whose job_id = J — regardless of who (if anyone) is
  * assigned to that operation. A model m in requiredModels(J) is "covered" if there exists an
- * operation_time, linked to m via operation_time_models, whose own operation also belongs to
- * job J. A retired or hidden operation_time (is_active = false, or is_hidden = true) covers
+ * operation_time, linked to m via operation_time_models, whose own operation belongs to job J
+ * AND applies to m (a model_operations row for that operation and m). A time on an operation that
+ * doesn't apply to the model covers nothing, exactly as it counts toward no figure — see
+ * lib/labourScope. A retired or hidden operation_time (is_active = false, or is_hidden = true) covers
  * nothing — lib/operationTimes' countsTowardLabour drops it here, the one coverage definition,
  * so no caller has to filter it.
  *
@@ -23,6 +25,7 @@
  */
 
 import { countsTowardLabour, operationProductKey, type TimeExclusionFlags } from './operationTimes'
+import { appliedScope, inScope } from './labourScope'
 
 export interface CoverageJobInput { id: string; name: string; team_id: string | null }
 export interface CoverageOperationInput { id: string; job_id: string }
@@ -104,14 +107,13 @@ export function computeCoverageCombos(input: {
     if (!required.has(key)) required.set(key, { jobId, productId: mo.product_id, covered: false })
   }
 
-  const jobIdByTimeId = new Map(
-    operationTimes
-      .filter(countsTowardLabour)
-      .map((t) => [t.id, jobIdByOperationId.get(t.operation_id)] as const)
-      .filter((pair): pair is [string, string] => !!pair[1])
-  )
+  // Only a time on an operation that APPLIES to the model covers it (lib/labourScope).
+  const applied = appliedScope(modelOperations)
+  const timeById = new Map(operationTimes.filter(countsTowardLabour).map((t) => [t.id, t]))
   for (const tm of operationTimeModels) {
-    const jobId = jobIdByTimeId.get(tm.operation_time_id)
+    const t = timeById.get(tm.operation_time_id)
+    if (!t || !inScope(applied, t.operation_id, tm.product_id)) continue
+    const jobId = jobIdByOperationId.get(t.operation_id)
     if (!jobId) continue
     const key = `${jobId}:${tm.product_id}`
     const combo = required.get(key)
@@ -151,20 +153,25 @@ export function estimateOnlyComboKeys(
   combos: CoverageCombo[],
   input: {
     operations: CoverageOperationInput[]
+    /** The same applies-list the combos were built from: a measured time on an operation that
+     * doesn't apply to the model is not what keeps a combo covered. */
+    modelOperations: CoverageModelOperationInput[]
     operationTimes: CoverageEstimatedTimeInput[]
     operationTimeModels: CoverageOperationTimeModelInput[]
   }
 ): Set<string> {
   const jobIdByOperationId = new Map(input.operations.map((o) => [o.id, o.job_id]))
-  const measuredJobByTimeId = new Map<string, string>()
+  const applied = appliedScope(input.modelOperations)
+  const measuredById = new Map<string, CoverageEstimatedTimeInput>()
   for (const t of input.operationTimes) {
     if (t.is_estimated || !countsTowardLabour(t)) continue
-    const jobId = jobIdByOperationId.get(t.operation_id)
-    if (jobId) measuredJobByTimeId.set(t.id, jobId)
+    measuredById.set(t.id, t)
   }
   const measuredKeys = new Set<string>()
   for (const tm of input.operationTimeModels) {
-    const jobId = measuredJobByTimeId.get(tm.operation_time_id)
+    const t = measuredById.get(tm.operation_time_id)
+    if (!t || !inScope(applied, t.operation_id, tm.product_id)) continue
+    const jobId = jobIdByOperationId.get(t.operation_id)
     if (jobId) measuredKeys.add(coverageComboKey(jobId, tm.product_id))
   }
   const out = new Set<string>()

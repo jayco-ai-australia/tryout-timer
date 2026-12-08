@@ -20,9 +20,10 @@ import { createOperations, parseOperationNames } from '@/lib/operations'
 import { modelsForLine } from '@/lib/lines'
 import { fetchLinksForOperations, linkOperationsToModels } from '@/lib/modelOperations'
 import {
-  TIME_FLAG_COLUMNS, addOperationTimeNote, countsTowardLabour, currentForOperation, onlyCountedTimes,
+  RECORDED_PAIRS, TIME_FLAG_COLUMNS, addOperationTimeNote, appliedScope, countsTowardLabour, currentForOperation, onlyCountedTimes,
   operationProductKey, recordOperationTime,
 } from '@/lib/operationTimes'
+import { inScope } from '@/lib/labourScope'
 import { fetchOperators, operatorsForLine, type OperatorOption } from '@/lib/operators'
 import { buildReportHref } from '@/lib/reports'
 import { plural } from '@/lib/format'
@@ -263,13 +264,14 @@ export default function AddTimeDrawer({
   const [operations, setOperations] = useState<Operation[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [operators, setOperators] = useState<OperatorOption[]>([])
-  /** Models that already have a recorded time somewhere under this job — everything else is a
-   * gap, and gaps sort to the top (see sortByGapFirst). */
-  const [timedProductIds, setTimedProductIds] = useState<Set<string>>(new Set())
-  /** Recorded labour for this job, per model — the figure the "47m recorded" badge shows. Summed
-   * from the CURRENT record per (operation, model) pair via the shared currentForOperation, so it
-   * is the same rule /model-total's total uses rather than a second definition of "recorded". */
-  const [recordedMinutes, setRecordedMinutes] = useState<Map<string, number>>(new Map())
+  /** (operation, model) pairs under this job with a counted (not hidden/retired) recorded time,
+   * keyed operationProductKey. Gated to LINKED pairs in modelStateFor, against this drawer's own
+   * live applies-list, so a model is a gap unless an operation that applies to it is timed. */
+  const [timedPairKeys, setTimedPairKeys] = useState<Set<string>>(new Set())
+  /** Each pair's CURRENT recorded figure (shared currentForOperation, RECORDED_PAIRS). The "47m
+   * recorded" badge sums these over the operations that APPLY to the model only — lib/labourScope —
+   * so it is the figure /model-total and the Labour Matrix show for the job, never more. */
+  const [pairMinutes, setPairMinutes] = useState<Map<string, number>>(new Map())
 
   // ── Time entry (step 4) ──
   const [minutesByOperation, setMinutesByOperation] = useState<Record<string, string>>({})
@@ -386,7 +388,7 @@ export default function AddTimeDrawer({
   useEffect(() => {
     let cancelled = false
     const opIds = operations.map((o) => o.id)
-    if (opIds.length === 0) { setTimedProductIds(new Set()); return }
+    if (opIds.length === 0) { setTimedPairKeys(new Set()); setPairMinutes(new Map()); return }
     async function run() {
       try {
         // superseded_by and total_minutes ride along so currentForOperation can pick the current
@@ -403,7 +405,7 @@ export default function AddTimeDrawer({
         )
         const timeIds = times.map((t) => t.id)
         if (timeIds.length === 0) {
-          if (!cancelled) { setTimedProductIds(new Set()); setRecordedMinutes(new Map()) }
+          if (!cancelled) { setTimedPairKeys(new Set()); setPairMinutes(new Map()) }
           return
         }
         const links = await fetchAllChunked<{ operation_time_id: string; product_id: string }>(
@@ -415,22 +417,22 @@ export default function AddTimeDrawer({
         )
         if (cancelled) return
 
-        const hiddenTimeIds = new Set(times.filter((t) => !countsTowardLabour(t)).map((t) => t.id))
-        const productsWithTimes = new Set(links.filter((l) => !hiddenTimeIds.has(l.operation_time_id)).map((l) => l.product_id))
-        // The shared per-pair rule. Summed across this job's operations only, which is what the
-        // badge claims — not the model's whole labour content.
-        const pairStats = currentForOperation(times, links)
-        const minutes = new Map<string, number>()
-        for (const productId of productsWithTimes) {
-          let total = 0
-          for (const op of opIds) total += pairStats[operationProductKey(op, productId)]?.minutes ?? 0
-          minutes.set(productId, total)
+        const opByCountedTime = new Map(times.filter(countsTowardLabour).map((t) => [t.id, t.operation_id]))
+        const timedPairs = new Set<string>()
+        for (const l of links) {
+          const op = opByCountedTime.get(l.operation_time_id)
+          if (op) timedPairs.add(operationProductKey(op, l.product_id))
         }
-        setTimedProductIds(productsWithTimes)
-        setRecordedMinutes(minutes)
+        // The shared per-pair rule, every pair; the applies gate is applied in modelStateFor,
+        // where this drawer's live applies-list is.
+        const pairStats = currentForOperation(times, links, RECORDED_PAIRS)
+        const minutes = new Map<string, number>()
+        for (const [key, stat] of Object.entries(pairStats)) minutes.set(key, stat.minutes)
+        setTimedPairKeys(timedPairs)
+        setPairMinutes(minutes)
       } catch {
         // Presentational only — losing this loses the badges and the ordering, never a model.
-        if (!cancelled) { setTimedProductIds(new Set()); setRecordedMinutes(new Map()) }
+        if (!cancelled) { setTimedPairKeys(new Set()); setPairMinutes(new Map()) }
       }
     }
     run()
@@ -567,13 +569,20 @@ export default function AddTimeDrawer({
    *     existingLinks (model_operations for this job's operations, every model). A model the job
    *     doesn't apply to yet gains structure when you tick it, and that has to be visible BEFORE
    *     it happens rather than reported after.
-   *   RECORDED — has anything been timed for it, and how much? Read from the times above.
+   *   RECORDED — has anything been timed for it on an operation that APPLIES to it, and how much?
+   *     Read from the times above, gated on existingLinks (lib/labourScope): a time on an
+   *     unlinked operation doesn't count, so it neither covers the model nor adds to the badge.
    *
    * `tier` is the ordering: gaps first (the common action), then models already covered, then
    * models the job doesn't apply to at all (the deliberate one, extending structure). The
    * not-applicable rows used to sort WITH the gaps, because they also have no time — which put
    * "this will restructure the model" and "this just needs a number" side by side.
    */
+  /** existingLinks as the shared labour gate. */
+  const labourScope = useMemo(() => appliedScope(
+    [...existingLinks].flatMap(([productId, ops]) => [...ops].map((operation_id) => ({ operation_id, product_id: productId }))),
+  ), [existingLinks])
+
   const modelStateFor = useCallback((productId: string) => {
     const existing = existingLinks.get(productId) ?? new Set<string>()
     const appliedOps = operations.filter((o) => existing.has(o.id)).length
@@ -581,8 +590,15 @@ export default function AddTimeDrawer({
     // The derived rule from lib/modelOperations' jobsApplying: a job applies to a model iff at
     // least one of its operations does. There is no job→model row to read.
     const applies = appliedOps > 0
-    const timed = timedProductIds.has(productId)
-    const minutes = recordedMinutes.get(productId) ?? 0
+    // Only operations that APPLY to the model count (lib/labourScope) — same answer as the Matrix.
+    let timed = false
+    let minutes = 0
+    for (const o of operations) {
+      if (!inScope(labourScope, o.id, productId)) continue
+      const key = operationProductKey(o.id, productId)
+      if (timedPairKeys.has(key)) timed = true
+      minutes += pairMinutes.get(key) ?? 0
+    }
     return {
       applies,
       appliedOps,
@@ -592,7 +608,7 @@ export default function AddTimeDrawer({
       minutes,
       tier: (!applies ? 2 : timed ? 1 : 0) as 0 | 1 | 2,
     }
-  }, [existingLinks, operations, timedProductIds, recordedMinutes])
+  }, [existingLinks, operations, timedPairKeys, pairMinutes, labourScope])
 
   const sortByGapFirst = useCallback((a: Product, b: Product) => {
     const at = modelStateFor(a.id).tier

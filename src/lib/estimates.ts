@@ -6,7 +6,7 @@ import {
   TIME_FLAG_COLUMNS, currentForOperation, fetchOperationTimeModelLinks, isMeasuredCurrent,
   PLACEHOLDER_OPERATOR_NAME, addOperationTimeNote, operationProductKey, recordOperationTime,
   splitOperationTimeForModel, updateOperationTime,
-  type TimeRow,
+  RECORDED_PAIRS, type TimeRow,
 } from './operationTimes'
 import { fetchAllChunked, READ_CHUNK, type RangeableQuery } from './supabaseRead'
 import type { OperationTime, Product } from './types'
@@ -151,7 +151,10 @@ export async function fetchEstimateGrid(supabase: SupabaseClient, jobIds: string
   const timeModels = await fetchOperationTimeModelLinks(supabase, times.map((t) => t.id))
 
   const links = new Set(modelOperations.map((mo) => operationProductKey(mo.operation_id, mo.product_id)))
-  const stats = currentForOperation(times, timeModels)
+  // RECORDED_PAIRS: a cell shows the pair's own recorded figure whether or not the operation is
+  // linked (a measured figure on an unlinked pair is evidence the work is done there). Whether a
+  // cell COUNTS is the client's job total's question, gated on `links` — see EstimateClient.
+  const stats = currentForOperation(times, timeModels, RECORDED_PAIRS)
   const timeById = new Map(times.map((t) => [t.id, t]))
   const fanOut = new Map<string, number>()
   for (const tm of timeModels) fanOut.set(tm.operation_time_id, (fanOut.get(tm.operation_time_id) ?? 0) + 1)
@@ -161,7 +164,7 @@ export async function fetchEstimateGrid(supabase: SupabaseClient, jobIds: string
   // in the same moment an estimate was saved). The grid still treats the pair as measured, so
   // nothing here offers to edit over an observation. Its figure is the shared rule run over the
   // measured records alone — summed per van, averaged across vans — never a pick of its own.
-  const measuredStats = currentForOperation(times.filter((t) => !t.is_estimated), timeModels)
+  const measuredStats = currentForOperation(times.filter((t) => !t.is_estimated), timeModels, RECORDED_PAIRS)
 
   const cells = new Map<string, EstimateCellState>()
   /** The records behind each cell's figure — stat.recordIds, the very rows the shared rule

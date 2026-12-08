@@ -806,8 +806,9 @@ export default function EstimateClient({ lines, userId, target }: Props) {
   // ── Column totals: the whole job, not just the rows on screen ────────────────────────────
   // Over EVERY operation, so a measured column's total is that model's job figure — the same
   // number its Labour Matrix cell shows — and stays the anchor whatever "hide fully timed" hides.
-  // "Applies" is linked or timed, plus an unlinked cell somebody has just typed a figure into;
-  // a cell marked n/a drops out.
+  // A cell counts only if its operation APPLIES to the model (lib/labourScope): linked, or an
+  // unlinked cell somebody has just typed a figure into (saving it writes the link). A recorded
+  // figure on an unlinked cell is shown but not counted; a cell marked n/a drops out.
   // Keyed `${jobId}|${productId}` — each stacked job carries its own total.
   const totals = useMemo(() => {
     const out = new Map<string, { minutes: number; filled: number; applies: number; estimated: boolean }>()
@@ -819,8 +820,10 @@ export default function EstimateClient({ lines, userId, target }: Props) {
         const state = stateOf(o.id, p.id)
         if (isMarkedNa(o.id, p.id)) continue
         const v = valueOf(o.id, p.id)
-        if (isExcluded(o.id, p.id) && v == null) continue
-        if (!state && !isLinked(o.id, p.id) && v == null) continue
+        // A typed draft over an unlinked cell links it on save, so it applies from now.
+        const draft = drafts.get(operationProductKey(o.id, p.id))
+        const typed = !!draft && !draft.remove && draft.raw.trim() !== '' && state?.kind !== 'measured'
+        if (!isLinked(o.id, p.id) && !typed) continue
         applies += 1
         if (v == null) continue
         minutes += v
@@ -830,7 +833,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
       out.set(`${job.id}|${p.id}`, { minutes, filled, applies, estimated })
     }
     return out
-  }, [grid, viewJobs, allOps, columns, stateOf, isLinked, isExcluded, isMarkedNa, valueOf])
+  }, [grid, viewJobs, allOps, columns, stateOf, isLinked, isMarkedNa, valueOf, drafts])
 
   // ── Notes on a figure ────────────────────────────────────────────────────────────────────
   // A note belongs to one recording, never to a cell. Every cell with a time gets the icon; the
@@ -1018,7 +1021,9 @@ export default function EstimateClient({ lines, userId, target }: Props) {
     const state = stateOf(o.id, p.id)
     if (state?.kind === 'measured') {
       return (
-        <td key={p.id} className="est-td est-measured" title={`${o.name} · ${p.model} — measured`}>
+        <td key={p.id} className="est-td est-measured" title={isLinked(o.id, p.id)
+          ? `${o.name} · ${p.model} — measured`
+          : `${o.name} · ${p.model} — measured, but ${o.name} isn’t linked to ${p.model}, so this time is not counted in the job total or any other figure`}>
           {fmtMinutes(state.minutes)}
           {noteButton(o, p, false)}
         </td>
@@ -1059,7 +1064,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
           : showExcluded ? `Decided not applicable: ${o.name} isn’t done on ${p.model}. Type a figure to overturn that and apply it.`
             : dirty && excluded ? `Saving withdraws the not-applicable decision, links ${o.name} to ${p.model} and records this estimate`
             : dirty && !linked ? `Saving links ${o.name} to ${p.model} (it applies) and records this estimate`
-            : saved != null ? `Saved estimate ${fmtMinutes(saved)} — Esc to revert`
+            : saved != null ? `Saved estimate ${fmtMinutes(saved)}${linked ? '' : ` — not counted: ${o.name} isn’t linked to ${p.model}`} — Esc to revert`
               : linked ? `${o.name} applies to ${p.model}, nothing recorded — type an estimate`
                 : `Undecided — nobody has said whether ${o.name} is done on ${p.model}. Type a figure to apply it, or × for not applicable.`
     // The × wherever the decision isn't already recorded — and NOT AT ALL over measured history

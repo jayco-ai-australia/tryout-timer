@@ -87,7 +87,8 @@ export default function MatrixCellDrawer({
    * it. */
   linkedOperationIds: Set<string>
   /** The CURRENT recorded figure for (operation, this model), or null when nothing is timed —
-   * lib/operationTimes' stats map, asked by its own key function in the matrix. */
+   * the matrix's RECORDED stats, so an operation that doesn't apply still shows its time. That
+   * time is NOT in the cell or any total (lib/labourScope); the drawer marks it "not counted". */
   minutesFor: (operationId: string) => number | null
   /** product id → how many of that job's operations are linked, for BulkModelLinkDrawer's job
    * mode. Computed by the matrix from rows it already has; never fetched here. */
@@ -182,10 +183,10 @@ export default function MatrixCellDrawer({
 
   /**
    * What a job-level unlink has to cover: the UNION of what the model REQUIRES and what it has
-   * TIMED. The two drift — a run whose applies-list row was removed elsewhere still counts
-   * minutes — and unlinking only the required set would leave those runs counting towards a model
-   * that no longer does the work. This is the same union /model-total's operationIdsForJob takes,
-   * for the same reason.
+   * TIMED. A run on an operation that doesn't apply counts toward nothing, but it is still
+   * attached to the model; unlinking the job detaches it too, so the uncounted list doesn't keep
+   * a leftover for a job this model no longer does. The same union /model-total's
+   * operationIdsForJob takes.
    */
   const unlinkableOperationIds = useMemo(() => {
     const ids = new Set<string>()
@@ -439,9 +440,10 @@ export default function MatrixCellDrawer({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                     {/* Linked operations first, then the ones this model doesn't do under the same
                         heading the job list uses. An unlinked row is secondary: muted, and with
-                        no figure and no time action — EXCEPT one that still has a current time
-                        (a run whose applies-row was removed elsewhere). Those minutes are in the
-                        grid's total, so the figure and its Edit stay visible. */}
+                        no figure and no time action — EXCEPT one that still has a current time.
+                        That time is NOT counted (not in the cell, the row total or any other
+                        figure), so it is shown muted and labelled "not counted", with View/Edit
+                        to reach the run; ticking the operation is what would make it count. */}
                     {([[opGroups.linked, true], [opGroups.na, false]] as const).map(([ops, linked]) => ops.length > 0 && (
                       <Fragment key={linked ? 'linked' : 'na'}>
                         {!linked && <div className="lm-cell-na-head">Doesn’t apply to this model</div>}
@@ -468,7 +470,14 @@ export default function MatrixCellDrawer({
                               </label>
                               <span className="lm-cell-op-time">
                                 {minutes !== null
-                                  ? <span className="lm-cell-fig lm-cell-fig-timed">{fmtMinutes(minutes)}m</span>
+                                  ? linked
+                                    ? <span className="lm-cell-fig lm-cell-fig-timed">{fmtMinutes(minutes)}m</span>
+                                    : <span
+                                        className="lm-cell-tag"
+                                        title={`${fmtMinutes(minutes)}m is recorded against ${product.model} for ${op.name}, but the operation doesn’t apply to this model, so it is not in this cell or any total. Tick it to count it, or open the run to move or remove it.`}
+                                      >
+                                        {fmtMinutes(minutes)}m · not counted
+                                      </span>
                                   : linked && <span className="lm-cell-tag lm-cell-tag-none">not yet timed</span>}
                                 {(minutes !== null || (linked && writer)) && <button
                                   type="button"
@@ -496,8 +505,9 @@ export default function MatrixCellDrawer({
 
               <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.6 }}>
                 A figure is the CURRENT recorded time for that operation and this model; superseded
-                runs are kept and never counted. Unapplying is an unlink — no job, operation, time
-                record or note is ever deleted from here.
+                runs are kept and never counted. Only operations that apply to this model count: a
+                time on one that doesn’t is shown as “not counted” and is in no total. Unapplying is
+                an unlink — no job, operation, time record or note is ever deleted from here.
               </p>
             </>
           )}
