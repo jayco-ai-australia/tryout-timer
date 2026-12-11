@@ -3076,6 +3076,12 @@ body {
 }
 .lm-toggle-btn-on:hover { background: var(--blue); }
 
+/* The title and the control bar. Desktop values; the tablet block after .lm-scroll tightens them. */
+.lm-head { margin-bottom: 20px; }
+.lm-title { font-size: 24px; font-weight: 700; color: var(--text); margin: 0; }
+.lm-subtitle { font-size: 13px; color: var(--text-muted); margin-top: 4px; }
+.lm-bar { padding: 14px 20px; margin-bottom: 16px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+
 .lm-summary {
   display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline;
   font-size: 12.5px; color: var(--text-muted); margin-bottom: 10px;
@@ -3107,6 +3113,31 @@ body {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
+}
+
+/* ── Tablet (iPad, up to iPad Pro landscape at 1366px): more model rows on screen ──────────────
+   Nothing is hidden. Measured on 11 Dec 2026 with the Caravan line (Safari 1180x736): the title,
+   control bar, summary and legend took 367px above a grid box capped at 100vh - 320px, of which
+   the rotated job headings take 167px, so 3 model rows showed on load and 6 at best.
+     - Title and subtitle share one line, smaller; the bar, summary and legend sit closer.
+     - The grid box is as tall as the screen under the top bar (--topbar-h). On load it runs to
+       the bottom of the screen; one swipe on the page lifts the header away and the grid fills
+       the screen. Scroll back up for the controls.
+     - The type / series headings are a little shorter (they stick under the job headings).
+   Row height and control sizes are unchanged: both are touch targets. */
+@media screen and (max-width: 1366px) {
+  .lm-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 10px; }
+  .lm-title { font-size: 20px; }
+  .lm-subtitle { margin-top: 0; font-size: 12.5px; }
+  .lm-bar { padding: 8px 12px; gap: 8px; margin-bottom: 10px; }
+  .lm-summary { gap: 4px 14px; margin-bottom: 6px; }
+  .lm-legend { gap: 6px 16px; margin-bottom: 8px; }
+  /* 24px = .page-wide's bottom padding: with any less the page scrolls past the grid's top edge
+     and clips the heading row (measured on the docked sidebar, iPad Pro 1366x950: 16px cut). */
+  .lm-scroll { max-height: calc(100dvh - var(--topbar-h, 0px) - 24px); }
+  /* .lm-scroll in front: the base .lm-table rule sits later in this file and would win a tie. */
+  .lm-scroll .lm-table { --lm-grp-type-h: 26px; --lm-grp-series-h: 23px; }
+  .lm-page { padding-top: 12px; }
 }
 /* separate, NOT collapse: a collapsed border belongs to the table, and a sticky cell carries its
    own borders out from under it as it moves — the column ends up with no rules at all down one

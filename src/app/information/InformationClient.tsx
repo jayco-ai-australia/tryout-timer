@@ -250,11 +250,15 @@ export default function InformationClient() {
           <p>
             This is the view for the question <em>“what does this van cost, and what don’t we know yet?”</em>
           </p>
+          <p>
+            For a model from a new model year (MY27, say), Model Total also shows which earlier model it carries
+            over from, and whether the default rule or a person set that.
+          </p>
 
           <h3>By section — the Labour Matrix</h3>
           <p>
             One production line’s models as a grid, grouped by product type and series. The columns can be
-            switched between Team, Section and Job.
+            switched between Team, Section and Job, and the rows narrowed to one model year or one series.
           </p>
           <p>
             This is the view for <em>“where are the gaps across the range?”</em> — a column of untimed cells

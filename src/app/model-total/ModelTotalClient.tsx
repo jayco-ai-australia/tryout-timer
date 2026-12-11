@@ -406,6 +406,23 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
 
   const selectedProduct = useMemo(() => products.find((p) => p.id === productId) ?? null, [products, productId])
 
+  // The model this one carries over from (products.predecessor_id, migration 011). Read by id: the
+  // predecessor need not be on the line in scope. Shown only — no figure on this screen uses it yet.
+  const predecessorId = selectedProduct?.predecessor_id ?? null
+  const [predecessorModel, setPredecessorModel] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    setPredecessorModel(null)
+    if (!predecessorId) return
+    supabase.from('products').select('model').eq('id', predecessorId).maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) { logSupabaseError('model-total: predecessor', error); return }
+        setPredecessorModel((data?.model as string | undefined) ?? null)
+      })
+    return () => { cancelled = true }
+  }, [supabase, predecessorId])
+
   // Fetches + computes the total for the selected model, product_id-first.
   useEffect(() => {
     let cancelled = false
@@ -1438,6 +1455,17 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
         <p style={EMPTY}>{loading ? 'Loading…' : 'Select a production line, series, and model to see its total'}</p>
       ) : (
         <>
+          {/* A person's "carries over from nothing" (manual, no id) is a decision too, so it shows;
+              an undecided model (source null) shows nothing. */}
+          {(predecessorModel || (selectedProduct?.predecessor_source === 'manual' && !predecessorId)) && (
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-mid)' }}>
+              Carries over from <strong>{predecessorModel ?? 'nothing'}</strong>
+              <span style={{ color: 'var(--text-muted)' }}>
+                {' '}· {selectedProduct?.predecessor_source === 'manual' ? 'set by hand' : 'the default rule (nearest earlier model year)'}
+              </span>
+            </p>
+          )}
+
           {/* ── Headline ─────────────────────────────────────────────── */}
           <div className="grid-2" style={{ marginBottom: 24 }}>
             <div className="stat-card">

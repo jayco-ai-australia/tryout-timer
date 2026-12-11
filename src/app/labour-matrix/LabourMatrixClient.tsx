@@ -26,6 +26,7 @@ import { ModelSeriesPicker } from '@/components/ModelLinker'
 import AreaChips from '@/components/AreaChips'
 import MatrixCellDrawer from './MatrixCellDrawer'
 import { groupProducts } from '@/lib/productGroups'
+import { modelYearKey, modelYearOptions } from '@/lib/predecessors'
 import type { Product, ProductionLine, UserRole } from '@/lib/types'
 
 /**
@@ -148,11 +149,14 @@ const NO_ROW_TOTAL: RowTotal = { minutes: 0, incomplete: false, applies: false }
 const NO_SECTION = '__no-section__'
 const NO_TEAM = '__no-team__'
 
+/** The model-year select is short ("All years", "MY26.5"), so it doesn't take SEL's 190px floor. */
+const SEL_YEAR_MIN_WIDTH = 104
 const SEL: React.CSSProperties = {
   fontSize: 13, fontWeight: 500, fontFamily: 'inherit',
   border: '1.5px solid var(--border)', borderRadius: 8, padding: '7px 10px',
   background: 'var(--surface)', color: 'var(--text)', cursor: 'pointer', outline: 'none', minWidth: 190,
 }
+const SEL_YEAR: React.CSSProperties = { ...SEL, minWidth: SEL_YEAR_MIN_WIDTH }
 const EMPTY: React.CSSProperties = { textAlign: 'center', color: 'var(--text-muted)', fontSize: 13, padding: '40px 0' }
 
 /**
@@ -293,6 +297,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    */
   const [buildLineId, setBuildLineId] = usePersistedFilter('labourMatrix.buildLineId', '')
   const [series, setSeries] = usePersistedFilter('labourMatrix.series', '')
+  /**
+   * Model year ('MY26', 'MY27', …; '' = all), PERSISTED like Series. The options are the years
+   * present on the line (lib/predecessors' modelYearOptions), so a new model year appears without
+   * a code change. Read only through `activeYear`, which drops a stored year the line doesn't have.
+   */
+  const [modelYear, setModelYear] = usePersistedFilter('labourMatrix.modelYear', '')
 
   /**
    * ── The team filter ───────────────────────────────────────────────────────────────────
@@ -687,14 +697,25 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     [source.products, activeBuildLineId],
   )
 
-  /** Every series present on the line (and build line, when one is chosen), A–Z. Models with no
+  /** The model years on the line (and build line), oldest first — built from the data. */
+  const yearOptions = useMemo(() => modelYearOptions(lineProducts.map((p) => p.model)), [lineProducts])
+  /** The stored year, if this line has it — otherwise All. The same guard as activeSeries. */
+  const activeYear = yearOptions.includes(modelYear) ? modelYear : ''
+  /** The line's models cut to the chosen year. Series and the model picker narrow THIS, so the
+   * series list only offers series that have a model in that year. */
+  const yearProducts = useMemo(
+    () => (activeYear ? lineProducts.filter((p) => modelYearKey(p.model) === activeYear) : lineProducts),
+    [lineProducts, activeYear],
+  )
+
+  /** Every series present on the line (and build line and year, when chosen), A–Z. Models with no
    * series land under '(no series)' and are reachable — a model that can't be filtered to is a
    * model nobody checks. */
   const seriesOptions = useMemo(() => {
     const set = new Set<string>()
-    for (const p of lineProducts) set.add(p.product_series?.trim() || '(no series)')
+    for (const p of yearProducts) set.add(p.product_series?.trim() || '(no series)')
     return [...set].sort((a, b) => a.localeCompare(b))
-  }, [lineProducts])
+  }, [yearProducts])
 
   /**
    * The persisted series and team are remembered across reloads, but they are remembered
@@ -717,10 +738,10 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    */
   const modelCandidates = useMemo(() => {
     const rows = activeSeries
-      ? lineProducts.filter((p) => (p.product_series?.trim() || '(no series)') === activeSeries)
-      : lineProducts
+      ? yearProducts.filter((p) => (p.product_series?.trim() || '(no series)') === activeSeries)
+      : yearProducts
     return [...rows].sort((a, b) => a.model.localeCompare(b.model))
-  }, [lineProducts, activeSeries])
+  }, [yearProducts, activeSeries])
 
   /**
    * The selection intersected with what is actually on offer — the same guard activeSeries and
@@ -1554,12 +1575,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           : ''
 
     return {
-      show, team, buildLine, rowScope, columnScope, series: activeSeries || 'All series', models, modelNames, subset, schedule,
+      show, team, buildLine, rowScope, columnScope, series: activeSeries || 'All series', year: activeYear || 'All model years', models, modelNames, subset, schedule,
       grain: `${grainMeta.label} level`,
       // Capitalised for the band heading ("Teams 1–8 of 8").
       grainNoun: grainMeta.noun.charAt(0).toUpperCase() + grainMeta.noun.slice(1),
     }
-  }, [labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, modelCandidates, visibleProducts, futureOnly, grain])
+  }, [labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, activeYear, modelCandidates, visibleProducts, futureOnly, grain])
 
   const lineName = lines.find((l) => l.id === lineId)?.name ?? 'No production line'
 
@@ -1595,18 +1616,22 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   const printBands = useMemo(() => chunked(columns, printBandSize), [columns, printBandSize])
 
   const ready = !!lineId && !loading && !error && visibleProducts.length > 0
+  /** ' in MY27 Adventurer' for the empty-state messages: year and series as one phrase, not ' in … in …'. */
+  const filterIn = activeYear || activeSeries ? ` in ${[activeYear, activeSeries].filter(Boolean).join(' ')}` : ''
 
   return (
-    <main className="page-wide rp-page">
+    <main className="page-wide rp-page lm-page">
       <div className="rp-screen-only">
-        <div style={{ marginBottom: 20 }}>
-          <h1 style={{ fontSize: 24, fontWeight: 700, color: 'var(--text)', margin: 0 }}>Labour Matrix</h1>
-          <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+        {/* Classes, not inline styles, so the tablet layout in globals.css (.lm-head, .lm-bar) can
+            tighten them: an inline style can't be overridden from a stylesheet. Same desktop values. */}
+        <div className="lm-head">
+          <h1 className="lm-title">Labour Matrix</h1>
+          <p className="lm-subtitle">
             Every model on a line against every job — Model Total for all of them at once
           </p>
         </div>
 
-        <div className="card" style={{ padding: '14px 20px', marginBottom: 16, display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="card lm-bar">
           <select
             style={SEL}
             value={lineId}
@@ -1647,6 +1672,19 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               {buildLineOptions.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
           )}
+          {/* Before Series: the broader cut. Series then lists only series with a model in the
+              chosen year. Options come from the line's own models, so MY28 needs no change. */}
+          <select
+            style={SEL_YEAR}
+            value={activeYear}
+            aria-label="Model year"
+            title="Narrow the model rows to one model year"
+            onChange={(e) => { setModelYear(e.target.value); resetModelFilter() }}
+            disabled={!lineId || yearOptions.length === 0}
+          >
+            <option value="">All years</option>
+            {yearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
           <select
             style={SEL}
             value={activeSeries}
@@ -1951,13 +1989,13 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             // Not "no models" — there are models, none of them booked. Saying which filter
             // emptied the grid is the difference between a dead end and one click.
             <p style={EMPTY}>
-              No model on this line{activeSeries ? ` in ${activeSeries}` : ''} has a build booked
+              No model on this line{filterIn} has a build booked
               from {fmtScheduleDate(todayIsoDate())}.
               <br />
               Untick <strong>Future builds only</strong> to see all {modelCandidates.length} of them.
             </p>
           ) : (
-            <p style={EMPTY}>No models on this line{activeSeries ? ` in ${activeSeries}` : ''}.</p>
+            <p style={EMPTY}>No models on this line{filterIn}.</p>
           )
         ) : columns.length === 0 ? (
           <p style={EMPTY}>No jobs match this Show / Team filter.</p>
@@ -1971,7 +2009,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 {filterPhrase.columnScope}
               </span>
               <span>
-                {filterPhrase.show} · {filterPhrase.series} · {filterPhrase.team} · {filterPhrase.models}
+                {filterPhrase.show} · {filterPhrase.year} · {filterPhrase.series} · {filterPhrase.team} · {filterPhrase.models}
               </span>
               <span>{filterPhrase.schedule}</span>
               <span>
@@ -2169,7 +2207,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                   level when it is team level misreads every figure on the sheet. */}
               Grain: <strong>{filterPhrase.grain}</strong>
               {filterPhrase.buildLine && <>{' · Build line: '}<strong>{filterPhrase.buildLine}</strong></>}
-              {' · '}<strong>{filterPhrase.series}</strong> · <strong>{filterPhrase.team}</strong>
+              {' · '}<strong>{filterPhrase.year}</strong> · <strong>{filterPhrase.series}</strong> · <strong>{filterPhrase.team}</strong>
               {' · Show: '}<strong>{filterPhrase.show}</strong>
             </p>
             {/* The model selection, on the paper, always — and emphasised when it is a subset.
@@ -2263,7 +2301,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 <p className="lm-print-band-head">
                   {filterPhrase.grainNoun}s {from}–{to} of {columns.length}
                   {printBands.length > 1 ? ` · sheet ${bandIndex + 1} of ${printBands.length} across` : ''}
-                  {' · '}{lineName}{filterPhrase.buildLine ? ` · ${filterPhrase.buildLine}` : ''} · {filterPhrase.series} · {filterPhrase.team} · {filterPhrase.show}
+                  {' · '}{lineName}{filterPhrase.buildLine ? ` · ${filterPhrase.buildLine}` : ''} · {filterPhrase.year} · {filterPhrase.series} · {filterPhrase.team} · {filterPhrase.show}
                   {/* Repeated on every band: the bands are separate sheets and get separated,
                       so each one has to say for itself that it is a subset. */}
                   {filterPhrase.subset ? ` · ${filterPhrase.models}` : ''}

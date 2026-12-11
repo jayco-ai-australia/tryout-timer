@@ -81,6 +81,13 @@ export interface Product {
   productionfacility: string | null
   production_line_id: string | null
   created_at: string
+  /**
+   * The product this model carries over from (MY27 → MY26), migration 011. Optional: absent until
+   * 011 has run, and selects that predate it leave it out. See lib/predecessors.
+   */
+  predecessor_id?: string | null
+  /** null = undecided, 'rule' = the default rule, 'manual' = set by a person (id null = none). */
+  predecessor_source?: 'rule' | 'manual' | null
 }
 
 export interface Chassis {
