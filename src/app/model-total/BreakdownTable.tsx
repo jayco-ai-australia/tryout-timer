@@ -268,7 +268,15 @@ function JobRows({
               ? `No Unlink on a carried-over row: the figure is ${carriedSourceByOperation[r.operationId]}'s record, not ${modelName}'s. To say ${r.operationName} isn't done on ${modelName}, unapply it from the Labour Matrix or Setup.`
               : undefined}
           >
-            {onAddTime && <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, r.operationId)}>Add Time</button>}
+            {onAddTime && (
+              <button
+                type="button" style={LINK}
+                title={`Record ${modelName}'s own time for ${r.operationName}. It replaces the carried-over figure.`}
+                onClick={() => onAddTime(job.jobId, job.jobName, r.operationId)}
+              >
+                Add Time
+              </button>
+            )}
           </td>
         </tr>
       ) : (

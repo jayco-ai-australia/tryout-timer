@@ -299,6 +299,8 @@ export default function InformationClient() {
               its own for an operation shows the figure of the model it carries over from, in light blue and marked
               “carried over”. It counts toward totals and coverage until a time is recorded on the model itself,
               which replaces it outright. Only operations that already apply to the new model carry anything over.
+              A carried-over row on Model Total has no Unlink: the figure belongs to the other model. To say the work
+              isn’t done on the new model, unapply it from the Labour Matrix or Setup.
             </li>
             <li><strong>Whether it’s tied to a van.</strong> A time against a chassis can be traced back. One without can’t.</li>
             <li>
