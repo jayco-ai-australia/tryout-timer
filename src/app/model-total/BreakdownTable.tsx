@@ -259,14 +259,16 @@ function JobRows({
           <td /><td /><td />
           <td className="sec-num">{fmtMinutes(r.minutes)}m</td>
           <td className="sec-num" style={{ ...MUTED, fontSize: 12 }}>carried over</td>
-          <td className="sec-actions">
+          {/* No Unlink here: the figure on this row is another model's record, so there is nothing of
+              this model's to remove from this row. The work can still be unapplied from the Labour
+              Matrix or Setup, where the decision is about the model, not about this figure. */}
+          <td
+            className="sec-actions"
+            title={onUnlinkOperation
+              ? `No Unlink on a carried-over row: the figure is ${carriedSourceByOperation[r.operationId]}'s record, not ${modelName}'s. To say ${r.operationName} isn't done on ${modelName}, unapply it from the Labour Matrix or Setup.`
+              : undefined}
+          >
             {onAddTime && <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, r.operationId)}>Add Time</button>}
-            {onUnlinkOperation && (
-              <UnlinkButton
-                onUnlink={() => onUnlinkOperation(job.jobId, job.jobName, r.operationId, r.operationName)}
-                title={`${UNLINK_LABEL} — remove ${r.operationName} from ${modelName}. It then carries nothing over either.`}
-              />
-            )}
           </td>
         </tr>
       ) : (
