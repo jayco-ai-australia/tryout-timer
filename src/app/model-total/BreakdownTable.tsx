@@ -65,7 +65,7 @@ function FigureCells({ r, showJobs, className = '' }: { r: Rollup; showJobs: boo
 
 export default function BreakdownTable({
   lines, showLineHeadings, modelName, total, totalLabel, collapsedSections, onToggleSection, expandedJobs, onToggleJob,
-  operatorLabelFor, copiedSourceByOperation, onAddTime, onEditTimes, onUnlinkJob, onUnlinkOperation,
+  operatorLabelFor, copiedSourceByOperation, carriedSourceByOperation, onAddTime, onEditTimes, onUnlinkJob, onUnlinkOperation,
 }: {
   lines: LineNode[]
   showLineHeadings: boolean
@@ -80,6 +80,9 @@ export default function BreakdownTable({
   onToggleJob: (jobId: string) => void
   operatorLabelFor: (operatorIds: string[]) => string
   copiedSourceByOperation: Record<string, string>
+  /** operation id → the model its figure is CARRIED OVER from (lib/carryOver). Such a row has no
+   * record of this model's own: it is tagged, and offers Add Time rather than Edit times. */
+  carriedSourceByOperation: Record<string, string>
   /** Absent = the viewer may not change anything: no Add Time, no unlink, and "View times" for "Edit times". */
   onAddTime?: (jobId: string, jobName: string, operationId?: string) => void
   onEditTimes: (operationId: string, operationName: string) => void
@@ -153,6 +156,7 @@ export default function BreakdownTable({
                               open={expandedJobs.has(job.jobId)} onToggle={() => onToggleJob(job.jobId)}
                               operatorLabel={operatorLabelFor(job.operatorIds)}
                               copiedSourceByOperation={copiedSourceByOperation}
+                              carriedSourceByOperation={carriedSourceByOperation}
                               onAddTime={onAddTime} onEditTimes={onEditTimes}
                               onUnlinkJob={onUnlinkJob} onUnlinkOperation={onUnlinkOperation}
                             />
@@ -191,7 +195,7 @@ export default function BreakdownTable({
 /** A job's row and, when open, its operations — one keyed unit, so opening a job never remounts
  * its neighbours. */
 function JobRows({
-  job, modelName, open, onToggle, operatorLabel, copiedSourceByOperation,
+  job, modelName, open, onToggle, operatorLabel, copiedSourceByOperation, carriedSourceByOperation,
   onAddTime, onEditTimes, onUnlinkJob, onUnlinkOperation,
 }: {
   job: JobNode
@@ -200,6 +204,9 @@ function JobRows({
   onToggle: () => void
   operatorLabel: string
   copiedSourceByOperation: Record<string, string>
+  /** operation id → the model its figure is CARRIED OVER from (lib/carryOver). Such a row has no
+   * record of this model's own: it is tagged, and offers Add Time rather than Edit times. */
+  carriedSourceByOperation: Record<string, string>
   /** Absent = the viewer may not change anything: no Add Time, no unlink, and "View times" for "Edit times". */
   onAddTime?: (jobId: string, jobName: string, operationId?: string) => void
   onEditTimes: (operationId: string, operationName: string) => void
@@ -240,7 +247,29 @@ function JobRows({
         </td>
       </tr>
       {/* A timed row drills into its records; the whole row is the target. */}
-      {open && job.rows.map((r) => (
+      {open && job.rows.map((r) => carriedSourceByOperation[r.operationId] ? (
+        // CARRIED OVER (lib/carryOver): the predecessor's figure, in the total, with no record of
+        // this model's to open — so the row is not a drill-in, and its action is Add Time, which
+        // records this model's own time and replaces the carried figure outright.
+        <tr key={r.operationId} className="mt-op" title={`No time of ${modelName}'s own yet — this is ${carriedSourceByOperation[r.operationId]}'s current figure, carried over. A time recorded here replaces it.`}>
+          <td className="mt-name mt-op-name">
+            {r.operationName}
+            <span className="mt-copied badge-carried">carried over from {carriedSourceByOperation[r.operationId]}</span>
+          </td>
+          <td /><td /><td />
+          <td className="sec-num">{fmtMinutes(r.minutes)}m</td>
+          <td className="sec-num" style={{ ...MUTED, fontSize: 12 }}>carried over</td>
+          <td className="sec-actions">
+            {onAddTime && <button type="button" style={LINK} onClick={() => onAddTime(job.jobId, job.jobName, r.operationId)}>Add Time</button>}
+            {onUnlinkOperation && (
+              <UnlinkButton
+                onUnlink={() => onUnlinkOperation(job.jobId, job.jobName, r.operationId, r.operationName)}
+                title={`${UNLINK_LABEL} — remove ${r.operationName} from ${modelName}. It then carries nothing over either.`}
+              />
+            )}
+          </td>
+        </tr>
+      ) : (
         <tr
           key={r.operationId} className="mt-op" style={{ cursor: 'pointer' }}
           title={`Current time for this model — ${historyLabel({ archived: r.archived, combined: r.combined, observations: r.observations })}. Open to edit or promote an earlier record.`}

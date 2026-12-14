@@ -8,7 +8,7 @@ import {
   RECORDED_PAIRS, TIME_FLAG_COLUMNS, appliedScope, currentForOperation, jobCompleteness, onlyCountedTimes, operationProductKey,
   type JobCompleteness, type OperationTimeStat, type TimeExclusionFlags,
 } from '@/lib/operationTimes'
-import { computeCoverageCombos, coverageComboKey, estimateOnlyComboKeys, type CoverageCombo } from '@/lib/coverage'
+import { coverageComboKey, estimateOnlyComboKeys, type CoverageCombo } from '@/lib/coverage'
 import { estimatedTimeIds as estimatedIdsOf, figureSource, isEstimatedFigure } from '@/lib/figureSource'
 import { chunked, fetchAllChunked, fetchAllRows, logSupabaseError, READ_CHUNK } from '@/lib/supabaseRead'
 import { selectIn } from '@/lib/chunkedIn'
@@ -27,6 +27,9 @@ import AreaChips from '@/components/AreaChips'
 import MatrixCellDrawer from './MatrixCellDrawer'
 import { groupProducts } from '@/lib/productGroups'
 import { modelYearKey, modelYearOptions } from '@/lib/predecessors'
+import {
+  applyCarryOver, coverageWithCarryOver, fetchCarryOverSources, mergeRows, withCarriedLinks, type CarriedPair,
+} from '@/lib/carryOver'
 import type { Product, ProductionLine, UserRole } from '@/lib/types'
 
 /**
@@ -79,6 +82,9 @@ interface MatrixCell {
   /** How many of the timedOps have an ESTIMATED current record (/estimate). Any at all and the
    * cell reads as estimated — a figure partly inferred is inferred. See Cell's background. */
   estimatedOps: number
+  /** How many of the timedOps show the PREDECESSOR's figure (lib/carryOver): no record of this
+   * model's own. Never overlaps estimatedOps. See lib/figureSource for how a mix reads. */
+  carriedOps: number
 }
 
 /** The labour-source filter, with the same three meanings /model-total's toggle has: it splits
@@ -233,8 +239,16 @@ interface MatrixSource {
    * stats map is keyed by a string this screen must not take apart. */
   operationTimes: TimeRow[]
   operationTimeModels: TimeModelRow[]
+  /** operationTimeModels PLUS carry-over's virtual links (lib/carryOver): the link list behind
+   * the LABOUR figures. The drawer and anything about records use operationTimeModels. */
+  labourLinks: TimeModelRow[]
+  /** Keyed operationProductKey: the pairs whose figure is the predecessor's. */
+  carried: Map<string, CarriedPair>
+  /** product id → model, for every product in a predecessor chain ("carried over from …"). */
+  modelById: Map<string, string>
   /** Keyed `operationId:productId` by lib/operationTimes' own key function. LABOUR figures:
-   * appliedScope, so a pair whose operation isn't linked to the model has no entry. */
+   * appliedScope, so a pair whose operation isn't linked to the model has no entry. Carry-over
+   * included: a pair with no own record shows its predecessor's figure. */
   stats: Record<string, OperationTimeStat>
   /** The same rows under RECORDED_PAIRS — every pair's figure, linked or not. ONLY for the cell
    * drawer, which shows an unlinked operation's recorded time as "not counted"; never summed. */
@@ -244,6 +258,9 @@ interface MatrixSource {
   /** The covered combos covered ONLY by estimates — lib/coverage's estimateOnlyComboKeys. The
    * "of which N estimated" beside the coverage figure; never subtracted from it. */
   estimateOnlyKeys: Set<string>
+  /** The covered combos covered ONLY by carried figures — lib/carryOver's carriedOnlyComboKeys.
+   * Disjoint from estimateOnlyKeys; never subtracted from coverage either. */
+  carriedOnlyKeys: Set<string>
   teams: TeamRow[]
   /** One entry per model with at least one build still ahead of it — lib/schedule's answer,
    * not a second one. Absence from this map is what "no future builds" means. */
@@ -252,7 +269,8 @@ interface MatrixSource {
 
 const EMPTY_SOURCE: MatrixSource = {
   products: [], feedTargetIds: [], jobs: [], sections: [], operations: [], modelOperations: [],
-  operationTimes: [], operationTimeModels: [], stats: {}, recordedStats: {}, combos: [], estimateOnlyKeys: new Set(), teams: [],
+  operationTimes: [], operationTimeModels: [], labourLinks: [], carried: new Map(), modelById: new Map(),
+  stats: {}, recordedStats: {}, combos: [], estimateOnlyKeys: new Set(), carriedOnlyKeys: new Set(), teams: [],
   futureByProductId: new Map(),
 }
 
@@ -525,7 +543,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         // still selected — the helpers' types require them — and currentForOperation and
         // computeCoverageCombos apply the same rule again. See the note atop lib/operationTimes.
         const timeIds = [...new Set(operationTimeModels.map((tm) => tm.operation_time_id))]
-        const operationTimes = await fetchAllChunked<TimeRow>(
+        const ownTimes = await fetchAllChunked<TimeRow>(
           timeIds, READ_CHUNK,
           (chunk) => onlyCountedTimes(supabase
             .from('operation_times').select(`id, operation_id, total_minutes, superseded_by, chassis_id, is_estimated, ${TIME_FLAG_COLUMNS}`)
@@ -534,6 +552,15 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           { table: 'operation_times' },
         )
         if (!isCurrent()) return
+
+        // ── 3b. Carry-over sources (lib/carryOver) ──────────────────────────────────────
+        // The predecessor chains of this line's models, and the rows of any predecessor NOT on
+        // this line (usually none: an MY27 takes its line from its MY26 twin, migration 010).
+        // Their records join `operationTimes` so the virtual links can resolve; their applies-list
+        // and links go to applyCarryOver only — they are not this grid's models.
+        const carrySources = await fetchCarryOverSources(supabase, products, new Set(productIds))
+        if (!isCurrent()) return
+        const operationTimes = mergeRows<TimeRow>(ownTimes, carrySources.operationTimes, (t) => t.id)
 
         // ── 4. Operations, to reach their jobs ──────────────────────────────────────────
         // The union of what the models REQUIRE and what they have TIMED. Only the required half
@@ -545,7 +572,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         // it here is what keeps this screen's totals identical to /model-total's.
         const opIds = [...new Set([
           ...modelOperations.map((mo) => mo.operation_id),
-          ...operationTimes.map((t) => t.operation_id),
+          ...ownTimes.map((t) => t.operation_id),
         ])]
         const linkedOperations = await selectIn<OperationRow>(opIds, async (chunk) => {
           const res = await supabase
@@ -628,22 +655,32 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         // pair declared through model_operations, flagged covered where a time exists. Every
         // cell below is an addition over these two answers and nothing else.
         // Labour figures only for pairs the applies-list declares (lib/labourScope).
-        const stats = currentForOperation(operationTimes, operationTimeModels, appliedScope(modelOperations))
-        const recordedStats = currentForOperation(operationTimes, operationTimeModels, RECORDED_PAIRS)
-        const combos = computeCoverageCombos({
-          operations,
-          modelOperations,
+        //
+        // Carry-over first (lib/carryOver): it widens the LINKS, and the two rules then run over
+        // the widened list exactly as before. recordedStats stays on the real links — it is the
+        // drawer's view of this model's own records.
+        const carry = applyCarryOver({
+          predecessorOf: carrySources.predecessorOf,
+          modelOperations: mergeRows(modelOperations, carrySources.modelOperations, (m) => `${m.operation_id}:${m.product_id}`),
           operationTimes,
-          operationTimeModels,
+          operationTimeModels: mergeRows(operationTimeModels, carrySources.operationTimeModels, (l) => `${l.operation_time_id}:${l.product_id}`),
+        })
+        const labourLinks = withCarriedLinks(operationTimeModels, carry)
+        const stats = currentForOperation(operationTimes, labourLinks, appliedScope(modelOperations))
+        const recordedStats = currentForOperation(ownTimes, operationTimeModels, RECORDED_PAIRS)
+        const { combos, ownCombos, carriedOnlyKeys } = coverageWithCarryOver({
+          operations, modelOperations, operationTimes, operationTimeModels, carry,
         })
         // Alongside coverage, not instead of it: which covered combos would be gaps again
-        // without the estimates. Same rows, same countsTowardLabour underneath.
-        const estimateOnlyKeys = estimateOnlyComboKeys(combos, { operations, modelOperations, operationTimes, operationTimeModels })
+        // without the estimates — asked of the model's OWN records, so it never overlaps the
+        // carried-only split. Same rows, same countsTowardLabour underneath.
+        const estimateOnlyKeys = estimateOnlyComboKeys(ownCombos, { operations, modelOperations, operationTimes: ownTimes, operationTimeModels })
 
         if (!isCurrent()) return
         setSource({
           products, feedTargetIds, jobs, sections, operations, modelOperations,
-          operationTimes, operationTimeModels, stats, recordedStats, combos, estimateOnlyKeys, teams,
+          operationTimes, operationTimeModels, labourLinks, carried: carry.carried, modelById: carrySources.modelById,
+          stats, recordedStats, combos, estimateOnlyKeys, carriedOnlyKeys, teams,
           futureByProductId: future.byProductId,
         })
         loadedLineRef.current = lineId
@@ -849,7 +886,8 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   const timedPairs = useMemo(() => {
     const opByTimeId = new Map(source.operationTimes.map((t) => [t.id, t.operation_id]))
     const out: { operationId: string; productId: string }[] = []
-    for (const tm of source.operationTimeModels) {
+    // labourLinks: the real links plus carry-over's, so a carried pair is a timed pair here.
+    for (const tm of source.labourLinks) {
       const operationId = opByTimeId.get(tm.operation_time_id)
       // A junction row whose time didn't come back is a SUPERSEDED run (the fetch filters to
       // current records) or a deleted one. Either way it has no figure, and skipping it here is
@@ -857,7 +895,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       if (operationId) out.push({ operationId, productId: tm.product_id })
     }
     return out
-  }, [source.operationTimes, source.operationTimeModels])
+  }, [source.operationTimes, source.labourLinks])
 
   /**
    * Team → Section → Job, resolved once. `sectionOf` and `teamOf` are the ONLY route from a job
@@ -1004,12 +1042,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     // shared helper PICKED (stat.currentId), so the colour describes the very figure in the cell.
     const estimatedTimeIds = estimatedIdsOf(source.operationTimes)
 
-    interface Acc { minutes: number; timed: Set<string>; required: Set<string>; estimated: number }
+    interface Acc { minutes: number; timed: Set<string>; required: Set<string>; estimated: number; carried: number }
     const acc = new Map<string, Acc>()
     const get = (jobId: string, productId: string): Acc => {
       const key = `${jobId}:${productId}`
       let a = acc.get(key)
-      if (!a) { a = { minutes: 0, timed: new Set(), required: new Set(), estimated: 0 }; acc.set(key, a) }
+      if (!a) { a = { minutes: 0, timed: new Set(), required: new Set(), estimated: 0, carried: 0 }; acc.set(key, a) }
       return a
     }
 
@@ -1045,7 +1083,10 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       if (a.timed.has(operationId)) continue
       a.timed.add(operationId)
       a.minutes += stat.minutes
-      if (isEstimatedFigure(stat, estimatedTimeIds)) a.estimated += 1
+      // One source per pair (lib/figureSource): carried, whatever the predecessor's record was;
+      // otherwise the model's own record decides estimated or measured.
+      if (source.carried.has(operationProductKey(operationId, productId))) a.carried += 1
+      else if (isEstimatedFigure(stat, estimatedTimeIds)) a.estimated += 1
     }
 
     // Applicability comes from the shared combos, not from `required.size` — same answer today,
@@ -1066,10 +1107,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         // and it is in no total either — /reports/uncounted lists it.
         applies: appliesKeys.has(key),
         estimatedOps: a.estimated,
+        carriedOps: a.carried,
       })
     }
     return out
-  }, [source.operations, source.modelOperations, source.operationTimes, source.stats, source.combos, timedPairs])
+  }, [source.operations, source.modelOperations, source.operationTimes, source.stats, source.carried, source.combos, timedPairs])
 
   /**
    * ── The area chips ────────────────────────────────────────────────────────────────────
@@ -1320,6 +1362,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         let totalOps = 0
         let applies = false
         let estimatedOps = 0
+        let carriedOps = 0
         for (const jobId of col.jobIds) {
           const cell = cells.get(`${jobId}:${p.id}`)
           if (!cell || !cell.applies) continue
@@ -1328,8 +1371,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           timedOps += cell.timedOps
           totalOps += cell.totalOps
           estimatedOps += cell.estimatedOps
+          carriedOps += cell.carriedOps
         }
-        if (applies) out.set(`${col.key}:${p.id}`, { minutes, timedOps, totalOps, applies, estimatedOps })
+        if (applies) out.set(`${col.key}:${p.id}`, { minutes, timedOps, totalOps, applies, estimatedOps, carriedOps })
       }
     }
     return out
@@ -1381,6 +1425,20 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       return stat ? stat.minutes : null
     },
     [source.recordedStats, cellTarget],
+  )
+
+  /** The CARRIED figure for (operation, the open cell's model), when it has one: the
+   * predecessor's, from the labour stats, and the model it came from. */
+  const targetCarriedFor = useCallback(
+    (operationId: string): { minutes: number; fromModel: string } | null => {
+      if (!cellTarget) return null
+      const key = operationProductKey(operationId, cellTarget.productId)
+      const carried = source.carried.get(key)
+      const stat = source.stats[key]
+      if (!carried || !stat) return null
+      return { minutes: stat.minutes, fromModel: source.modelById.get(carried.sourceProductId) ?? 'the previous model year' }
+    },
+    [source.carried, source.stats, source.modelById, cellTarget],
   )
 
   const cellFor = useCallback(
@@ -1469,14 +1527,17 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     let required = 0
     let covered = 0
     let estimated = 0
+    let carried = 0
     for (const c of source.combos) {
       if (!jobIds.has(c.jobId) || !productIds.has(c.productId)) continue
       required += 1
       if (c.covered) covered += 1
-      if (source.estimateOnlyKeys.has(coverageComboKey(c.jobId, c.productId))) estimated += 1
+      const key = coverageComboKey(c.jobId, c.productId)
+      if (source.estimateOnlyKeys.has(key)) estimated += 1
+      if (source.carriedOnlyKeys.has(key)) carried += 1
     }
-    return { required, covered, estimated }
-  }, [source.combos, source.estimateOnlyKeys, visibleJobs, visibleProducts])
+    return { required, covered, estimated, carried }
+  }, [source.combos, source.estimateOnlyKeys, source.carriedOnlyKeys, visibleJobs, visibleProducts])
 
   const gridTotal = useMemo(
     () => visibleProducts.reduce((sum, p) => sum + (rowTotals.get(p.id)?.minutes ?? 0), 0),
@@ -2019,6 +2080,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                     , of which <strong>{coverage.estimated}</strong> estimated
                   </span>
                 )}
+                {coverage.carried > 0 && (
+                  <span title="Covered only by figures carried over from the previous model year — no time of this model's own yet. Included in the coverage figure, not added to it.">
+                    {coverage.estimated > 0 ? ' and ' : ', of which '}<strong>{coverage.carried}</strong> carried over
+                  </span>
+                )}
               </span>
               <span>
                 {/* Named as a total over every model shown, because it is one: /structure-review's
@@ -2182,6 +2248,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           cellFor={cellFor}
           linkedOperationIds={targetLinkedOperationIds}
           minutesFor={targetMinutesFor}
+          carriedFor={targetCarriedFor}
           jobLinkCountsFor={jobLinkCountsFor}
           lineId={lineId}
           teamIdOf={teamIdOf}
@@ -2235,6 +2302,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               {plural(visibleProducts.length, 'model')} × {plural(columns.length, grainNoun)}
               {' · '}coverage <strong>{coverage.covered} / {coverage.required}</strong> job×model cells timed
               {coverage.estimated > 0 && <>, of which <strong>{coverage.estimated}</strong> estimated</>}
+              {coverage.carried > 0 && <>{coverage.estimated > 0 ? ' and ' : ', of which '}<strong>{coverage.carried}</strong> carried over</>}
               {' · '}<strong>{fmtMinutes(gridTotal)}m</strong> ({fmtHours(gridTotal)}h) across the grid, all{' '}
               {plural(visibleProducts.length, 'model')} added together
               {printedAt ? ` · printed ${printedAt}` : ''}
@@ -2463,13 +2531,16 @@ function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, f
   // and underline above. lib/figureSource's step 2: measured only if every timed operation beneath
   // is measured; one estimate anywhere and it reads as estimated. An untimed cell has no figure to
   // source and gets no background, which is what keeps the red 0.0 on white.
-  const figureSrc = figureSource(cell.timedOps, cell.estimatedOps)
+  const figureSrc = figureSource(cell.timedOps, cell.estimatedOps, cell.carriedOps)
   const source = figureSrc ? ` lm-src-${figureSrc}` : ''
   const cls = ` ${base}-${state === 'none' ? 'none' : state === 'partial' ? 'partial' : 'timed'}${source}`
+  const carriedNote = cell.carriedOps === 0 ? ''
+    : cell.carriedOps === cell.timedOps ? ' · carried over from the previous model year'
+      : ` · ${cell.carriedOps} of ${cell.timedOps} timed operations carried over from the previous model year`
   const sourceNote = cell.timedOps === 0 ? ''
-    : cell.estimatedOps === 0 ? ' · measured'
-      : cell.estimatedOps === cell.timedOps ? ' · estimated'
-        : ` · ${cell.estimatedOps} of ${cell.timedOps} timed operations estimated, so the figure counts as estimated`
+    : cell.estimatedOps === 0 ? (cell.carriedOps === 0 ? ' · measured' : carriedNote)
+      : (cell.estimatedOps === cell.timedOps ? ' · estimated'
+        : ` · ${cell.estimatedOps} of ${cell.timedOps} timed operations estimated, so the figure counts as estimated`) + carriedNote
   const title = forPrint ? undefined
     : (state === 'none' ? `${scope} · ${model} — applies, nothing timed yet (${plural(cell.totalOps, 'operation')})`
       : state === 'partial' ? `${scope} · ${model} — ${cell.timedOps} of ${cell.totalOps} operations timed; the figure is incomplete`
@@ -2534,6 +2605,7 @@ function Legend() {
       <span className="lm-legend-sep" aria-hidden />
       <span className="lm-legend-item"><span className="lm-legend-fig lm-src-measured">142.5</span> Measured</span>
       <span className="lm-legend-item"><span className="lm-legend-fig lm-src-estimated">142.5</span> Estimated — or a mix of measured and estimated, which counts as estimated</span>
+      <span className="lm-legend-item"><span className="lm-legend-fig lm-src-carried">142.5</span> Carried over — from the previous model year, not yet timed on this model (in part, if mixed with measured)</span>
     </div>
   )
 }

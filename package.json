@@ -1,13 +1,13 @@
 {
   "name": "tryout-timer",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint src",
-    "test": "node --test \"src/**/*.test.mjs\""
+    "test": "node --import \"$PWD/scripts/test-resolve.mjs\" --test \"src/**/*.test.mjs\""
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",

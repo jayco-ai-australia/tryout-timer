@@ -294,6 +294,12 @@ export default function InformationClient() {
           <ol className="info-numbered">
             <li><strong>How many recordings sit behind it.</strong> One is a data point. Eight is a standard.</li>
             <li><strong>Measured or estimated.</strong> Both count. They don’t carry the same weight.</li>
+            <li>
+              <strong>Its own, or carried over.</strong> A model from a new model year (MY27, say) that has no time of
+              its own for an operation shows the figure of the model it carries over from, in light blue and marked
+              “carried over”. It counts toward totals and coverage until a time is recorded on the model itself,
+              which replaces it outright. Only operations that already apply to the new model carry anything over.
+            </li>
             <li><strong>Whether it’s tied to a van.</strong> A time against a chassis can be traced back. One without can’t.</li>
             <li>
               <strong>Whether the notes say anything.</strong> “Two operators on this one”, “new starter”,

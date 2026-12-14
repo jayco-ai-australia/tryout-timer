@@ -65,7 +65,7 @@ export interface DrawerJob {
 
 export default function MatrixCellDrawer({
   supabase, userId, role, product, grainLabel, columnLabel, jobs, isJobGrain,
-  cellFor, linkedOperationIds, minutesFor, jobLinkCountsFor, lineId, teamIdOf,
+  cellFor, linkedOperationIds, minutesFor, carriedFor, jobLinkCountsFor, lineId, teamIdOf,
   onChanged, onClose,
 }: {
   supabase: SupabaseClient
@@ -90,6 +90,10 @@ export default function MatrixCellDrawer({
    * the matrix's RECORDED stats, so an operation that doesn't apply still shows its time. That
    * time is NOT in the cell or any total (lib/labourScope); the drawer marks it "not counted". */
   minutesFor: (operationId: string) => number | null
+  /** The figure carried over from the predecessor model year (lib/carryOver), for an operation
+   * that applies here and has no record of this model's own; null otherwise. It IS in the cell —
+   * but there is no run of this model's to edit, so the action stays "Add time". */
+  carriedFor: (operationId: string) => { minutes: number; fromModel: string } | null
   /** product id → how many of that job's operations are linked, for BulkModelLinkDrawer's job
    * mode. Computed by the matrix from rows it already has; never fetched here. */
   jobLinkCountsFor: (jobId: string) => Map<string, number>
@@ -449,6 +453,7 @@ export default function MatrixCellDrawer({
                         {!linked && <div className="lm-cell-na-head">Doesn’t apply to this model</div>}
                         {ops.map((op) => {
                           const minutes = minutesFor(op.id)
+                          const carried = linked && minutes === null ? carriedFor(op.id) : null
                           return (
                             <div key={op.id} className={linked ? 'lm-cell-op' : 'lm-cell-op lm-cell-op-na'}>
                               {/* The per-operation applies control. Ticking writes a
@@ -478,7 +483,14 @@ export default function MatrixCellDrawer({
                                       >
                                         {fmtMinutes(minutes)}m · not counted
                                       </span>
-                                  : linked && <span className="lm-cell-tag lm-cell-tag-none">not yet timed</span>}
+                                  : carried
+                                    ? <span
+                                        className="lm-cell-tag badge-carried"
+                                        title={`${product.model} has no time of its own for ${op.name}, so the cell shows ${carried.fromModel}'s current figure. Recording a time here replaces it outright.`}
+                                      >
+                                        {fmtMinutes(carried.minutes)}m · carried over from {carried.fromModel}
+                                      </span>
+                                    : linked && <span className="lm-cell-tag lm-cell-tag-none">not yet timed</span>}
                                 {(minutes !== null || (linked && writer)) && <button
                                   type="button"
                                   className="lm-models-action"

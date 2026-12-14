@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { countCollectedTimes } from '@/lib/collectedTimes'
 import { fetchLineCoverageInputs } from '@/lib/lineCoverage'
-import { aggregateCoverage, computeCoverageCombos, type AggregateCoverage } from '@/lib/coverage'
+import { aggregateCoverage, type AggregateCoverage } from '@/lib/coverage'
+import { coverageWithCarryOver } from '@/lib/carryOver'
 import { fetchNextBuildDay, fmtScheduleDate, todayIsoDate } from '@/lib/schedule'
 import { feedTargetsForLine, isPreAssemblyLine } from '@/lib/lines'
 import { periodBounds, periodRangeLabel, thisMonthRangeLabel, thisMonthWindow } from '@/lib/periods'
@@ -50,6 +51,9 @@ const SEL: React.CSSProperties = {
 interface Scorecard {
   collected: { today: number; week: number; month: number; todayLabel: string; weekLabel: string; monthLabel: string }
   coverage: AggregateCoverage
+  /** Of the covered combos, those covered ONLY by figures carried over from the predecessor
+   * model year (lib/carryOver) — said beside the count, never taken out of it. */
+  carriedCombos: number
   topGaps: GapJob[]
   /** The look-ahead window block 3 searched, as `YYYY-MM-DD`, both inclusive. */
   from: string
@@ -114,11 +118,14 @@ export default function ScorecardClient({ lines, initialLineId }: { lines: Produ
       // ── 2. Coverage: the dashboard's inputs, lib/coverage's combos ───────────────────────
       const inputs = await fetchLineCoverageInputs(supabase, line, isCurrent)
       if (!inputs || !isCurrent()) return
-      const combos = computeCoverageCombos({
+      // With carry-over (lib/carryOver): a job timed only on the predecessor model year is covered,
+      // as on /dashboard — the same inputs, the same call.
+      const { combos, carriedOnlyKeys } = coverageWithCarryOver({
         operations: inputs.operations,
         modelOperations: inputs.modelOperations,
         operationTimes: inputs.operationTimes,
         operationTimeModels: inputs.operationTimeModels,
+        carry: inputs.carry,
       })
       const jobNames = new Map(inputs.jobs.map((j) => [j.id, j.name]))
 
@@ -145,6 +152,7 @@ export default function ScorecardClient({ lines, initialLineId }: { lines: Produ
           monthLabel: thisMonthRangeLabel(bounds),
         },
         coverage: aggregateCoverage(combos),
+        carriedCombos: carriedOnlyKeys.size,
         topGaps: topGapJobs(combos, jobNames, 10),
         from, through,
         buildDay: next && {
@@ -236,7 +244,7 @@ export default function ScorecardClient({ lines, initialLineId }: { lines: Produ
           <section className="sc-block sc-block-keep">
             <h2 className="sc-block-title">Gaps remaining</h2>
             <div className="sc-figures">
-              <Figure value={data.coverage.totalCovered} label="Jobs covered" sub="job × model, with a time" />
+              <Figure value={data.coverage.totalCovered} label="Jobs covered" sub={data.carriedCombos > 0 ? `job × model, with a time · ${data.carriedCombos.toLocaleString()} carried over from the previous model year` : 'job × model, with a time'} />
               <Figure value={data.coverage.totalRequired} label="Jobs required" sub="job × model, applies" />
               <Figure value={data.coverage.gapsRemaining} label="Gaps outstanding" sub="required, no time yet" />
               <Figure value={pct(data.coverage.coveragePct)} label="Coverage" sub="covered ÷ required" />

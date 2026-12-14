@@ -8,12 +8,13 @@ import {
   appliedScope, countsTowardLabour, modelTotalMinutes, operationProductKey,
 } from '@/lib/operationTimes'
 import {
-  aggregateCoverage, computeCoverageCombos, estimateOnlyComboKeys, modelCoverageFromCombos, timedOperationProductKeys, type ModelCoverage,
+  aggregateCoverage, estimateOnlyComboKeys, modelCoverageFromCombos, timedOperationProductKeys, type ModelCoverage,
 } from '@/lib/coverage'
 import { fetchFutureBuilds, fmtScheduleDate, todayIsoDate } from '@/lib/schedule'
 import { periodBounds, periodRangeLabel } from '@/lib/periods'
 import { countCollectedTimes } from '@/lib/collectedTimes'
 import { fetchLineCoverageInputs } from '@/lib/lineCoverage'
+import { coverageWithCarryOver, withCarriedLinks } from '@/lib/carryOver'
 import { fmtHours, fmtMinutes } from '@/lib/format'
 import { usePersistedFilter } from '@/lib/useLocalStorage'
 import CollectorsPanel from '@/components/CollectorsPanel'
@@ -98,6 +99,9 @@ interface CoverageSummary {
   /** Of coveredCombos, how many are covered ONLY by estimates (/estimate) — a split alongside the
    * headline, never subtracted from it. lib/coverage's estimateOnlyComboKeys. */
   estimatedCombos: number
+  /** Of coveredCombos, how many are covered ONLY by figures carried over from the predecessor
+   * model year (lib/carryOver). Disjoint from estimatedCombos; also never subtracted. */
+  carriedCombos: number
   /** Uncovered COMBOS — job-level, not operations. */
   gaps: number
   pct: number | null
@@ -136,6 +140,9 @@ interface PriorityRow {
   requiredCombos: number
   coveredCombos: number
   totalMinutes: number | null
+  /** How many of totalMinutes' operations are CARRIED OVER from the previous model year
+   * (lib/carryOver) — no time of this model's own. Shown beside the figure. */
+  carriedOps: number
 }
 
 type SortKey = 'model' | 'future' | 'next' | 'coverage' | 'labour'
@@ -250,21 +257,23 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
       // same addition over the same rows. The step-by-step notes live there.
       const inputs = await fetchLineCoverageInputs(supabase, lineId || null, isCurrent)
       if (!inputs) return
-      const { products, modelOperations, operationTimeModels, operationTimes, operations, jobs } = inputs
+      const { products, modelOperations, operationTimeModels, operationTimes, operations, jobs, carry } = inputs
       const productIds = products.map((p) => p.id)
+      // Own links plus carry-over's (lib/carryOver): the link list behind every LABOUR figure and
+      // coverage count below. A carried pair is covered and has a figure, exactly as timed.
+      const labourLinks = withCarriedLinks(operationTimeModels, carry)
 
       // ── 5. Coverage, both grains, from one set of rows ──────────────────────────────
       // Job × model is the headline and comes entirely from coverage.ts — the same
       // computeCoverageCombos /model-total calls, fed the same product_id-first
       // join, so the three screens cannot report different percentages for the same models.
-      const combos = computeCoverageCombos({
-        operations,
-        modelOperations,
-        operationTimes,
-        operationTimeModels,
+      const { combos, ownCombos, carriedOnlyKeys } = coverageWithCarryOver({
+        operations, modelOperations, operationTimes, operationTimeModels, carry,
       })
       const aggregate = aggregateCoverage(combos)
-      const estimatedCombos = estimateOnlyComboKeys(combos, { operations, modelOperations, operationTimes, operationTimeModels }).size
+      // Asked of the models' OWN records, so it never overlaps the carried-only split.
+      const estimatedCombos = estimateOnlyComboKeys(ownCombos, { operations, modelOperations, operationTimes, operationTimeModels }).size
+      const carriedCombos = carriedOnlyKeys.size
       // The labour gate for the priority minutes below — built once (lib/labourScope).
       const labourScope = appliedScope(modelOperations)
       const perModel = modelCoverageFromCombos(combos)
@@ -290,7 +299,7 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
           if (j) requiredKeys.add(`${j}:${mo.product_id}`)
         }
         const timedKeys = new Set<string>()
-        for (const tm of operationTimeModels) {
+        for (const tm of labourLinks) {
           const j = jobIdByTimeId.get(tm.operation_time_id)
           const op = opByTimeId.get(tm.operation_time_id)
           if (j && op && linkedPairs.has(operationProductKey(op, tm.product_id))) timedKeys.add(`${j}:${tm.product_id}`)
@@ -300,6 +309,7 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
           products: productIds.length,
           modelOperationRows: modelOperations.length,
           operationTimeModelRows: operationTimeModels.length,
+          carriedLinks: carry.virtualLinks.length,
           operationTimesFetched: operationTimes.length,
           operationsFetched: operations.length,
           requiredSet: requiredKeys.size,
@@ -322,7 +332,7 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
       // Operation × model, the demoted detail line — one per model_operations row. The timed set
       // comes from lib/coverage (it used to be built inline here), so hidden records drop out of
       // it exactly as they do from the job×model combos above.
-      const timedPairs = timedOperationProductKeys(operationTimes, operationTimeModels)
+      const timedPairs = timedOperationProductKeys(operationTimes, labourLinks)
       const allocatedOperations = modelOperations.length
       const timedOperations = modelOperations.filter(
         (mo) => timedPairs.has(operationProductKey(mo.operation_id, mo.product_id))
@@ -334,6 +344,7 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
         requiredCombos: aggregate.totalRequired,
         coveredCombos: aggregate.totalCovered,
         estimatedCombos,
+        carriedCombos,
         gaps: aggregate.gapsRemaining,
         pct: aggregate.coveragePct,
         models: perModel.length,
@@ -367,7 +378,7 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
           operations,
           jobs,
           operationTimes,
-          operationTimeModels,
+          operationTimeModels: labourLinks,
           scope: labourScope,
         })
         const futureBuilds = entry?.futureBuilds ?? 0
@@ -383,6 +394,7 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
           requiredCombos: cov?.requiredCount ?? 0,
           coveredCombos: cov?.coveredCount ?? 0,
           totalMinutes: total.operations.length > 0 ? total.totalMinutes : null,
+          carriedOps: total.operations.filter((r) => carry.carried.has(operationProductKey(r.operationId, product.id))).length,
         }
       })
       if (!isCurrent()) return
@@ -560,6 +572,11 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
                       <span title="Covered only by estimates from the Estimate screen — included in the covered figure, not added to it">
                         {' '}(of which <strong style={{ color: 'var(--text)' }}>{coverage.estimatedCombos.toLocaleString()}</strong> estimated)
                       </span>
+                    )}
+                    {coverage.carriedCombos > 0 && (
+                      <span title="Covered only by figures carried over from the previous model year — no time of the model's own yet. Included in the covered figure, not added to it">
+                        {' '}({coverage.estimatedCombos > 0 ? 'and ' : 'of which '}<strong style={{ color: 'var(--text)' }}>{coverage.carriedCombos.toLocaleString()}</strong> carried over)
+                      </span>
                     )}{' '}
                     &rarr; <strong style={{ color: 'var(--text)' }}>{pctLabel(coverage.pct)}</strong>.{' '}
                     <strong style={{ color: 'var(--text)' }}>{coverage.modelsAtFull}</strong> of{' '}
@@ -687,8 +704,9 @@ export default function DashboardClient({ role, lines, initialLineId }: Props) {
                             </span>
                           )}
                         </td>
-                        <td className="right mono" title={row.totalMinutes != null ? `${fmtHours(row.totalMinutes)} h` : 'Nothing has been timed for this model yet'}>
+                        <td className="right mono" title={row.totalMinutes != null ? `${fmtHours(row.totalMinutes)} h${row.carriedOps > 0 ? ` — includes ${row.carriedOps} operation${row.carriedOps === 1 ? '' : 's'} carried over from the previous model year` : ''}` : 'Nothing has been timed for this model yet'}>
                           {row.totalMinutes != null ? `${fmtMinutes(row.totalMinutes)}m` : '—'}
+                          {row.carriedOps > 0 && <span className="badge-carried dash-carried">{row.carriedOps} carried</span>}
                         </td>
                         <td className="right">
                           <button

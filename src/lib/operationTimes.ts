@@ -3,6 +3,9 @@ import { chunked, fetchAllChunked, fetchAllRows, logSupabaseError, READ_CHUNK, t
 import { selectIn } from './chunkedIn'
 import type { OperationTime, OperationTimeNote } from './types'
 import { appliedScope, inScope, operationProductKey, RECORDED_PAIRS, type LabourScope } from './labourScope'
+// A cycle (lib/carryOver imports this module): safe because neither reads the other's exports
+// while loading — only inside functions. Keep it that way.
+import { applyCarryOver, fetchCarryOverSources, mergeRows, withCarriedLinks, type CarriedPair } from './carryOver'
 
 // The pair key and the labour gate live in lib/labourScope (import-free, so it is unit-tested);
 // re-exported here so existing imports of operationProductKey keep working.
@@ -465,6 +468,10 @@ export interface ModelTotalOperationRow {
    * separately-fetched map that can silently miss entries. */
   primaryOperatorId: string | null
   secondaryOperatorId: string | null
+  /** Set when this row's figure is CARRIED OVER from a predecessor model year (lib/carryOver):
+   * the model has no record of its own for the operation, and `currentTimeId` is a record on this
+   * product, not on the model. null for the model's own figure. */
+  carriedFromProductId: string | null
 }
 
 export interface ModelTotalResult {
@@ -497,15 +504,19 @@ export function modelTotalMinutes(input: {
   operationTimeModels: TimeModelRow[]
   /** appliedScope(model_operations) for a labour total. Required: see lib/labourScope. */
   scope: LabourScope
+  /** lib/carryOver's `carried`, when operationTimeModels includes its virtual links: tags the
+   * rows whose figure is the predecessor's. Optional — it changes no number, only the tag. */
+  carried?: ReadonlyMap<string, { sourceProductId: string }>
 }): ModelTotalResult {
-  const { productId, operations, jobs, operationTimes, operationTimeModels, scope } = input
+  const { productId, operations, jobs, operationTimes, operationTimeModels, scope, carried } = input
 
   const pairStats = currentForOperation(operationTimes, operationTimeModels, scope)
   const jobNameById = new Map(jobs.map((j) => [j.id, j.name]))
 
   const rows: ModelTotalOperationRow[] = []
   for (const op of operations) {
-    const stat = pairStats[operationProductKey(op.id, productId)]
+    const key = operationProductKey(op.id, productId)
+    const stat = pairStats[key]
     if (!stat) continue
     rows.push({
       operationId: op.id,
@@ -519,6 +530,7 @@ export function modelTotalMinutes(input: {
       currentTimeId: stat.currentId,
       primaryOperatorId: op.primary_operator_id,
       secondaryOperatorId: op.secondary_operator_id,
+      carriedFromProductId: carried?.get(key)?.sourceProductId ?? null,
     })
   }
 
@@ -543,6 +555,11 @@ export interface ModelTotalFetchResult extends ModelTotalResult {
    * operation that doesn't apply — not counted") and an unlink can still reach their runs.
    */
   uncounted: ModelTotalOperationRow[]
+  /** The model this one carries over from (products.predecessor_id) and every model in its chain,
+   * id → model name: names the source of each carried row (row.carriedFromProductId). */
+  carryOverModelById: Map<string, string>
+  /** lib/carryOver's carried pairs for this model — the rows tagged carriedFromProductId. */
+  carried: Map<string, CarriedPair>
   /** The same product_id-first rows this function used internally (hop 2's operation_times,
    * hop 3's operations, and the junction links from hop 1) — exposed so a caller computing
    * "which jobs are covered for this model" (e.g. coverage.ts's computeCoverageCombos) can use
@@ -555,9 +572,13 @@ export interface ModelTotalFetchResult extends ModelTotalResult {
      * second fetch for operations it already has. */
     operations: { id: string; job_id: string; primary_operator_id: string | null; secondary_operator_id: string | null }[]
     /** is_active and is_hidden ride along so coverage built from these rows drops retired and
-     * hidden records exactly as the total did (computeCoverageCombos requires both). */
+     * hidden records exactly as the total did (computeCoverageCombos requires both). Includes the
+     * predecessor's records behind carried rows, which only carriedLinks point at. */
     operationTimes: (TimeExclusionFlags & { id: string; operation_id: string; is_estimated: boolean })[]
+    /** This model's OWN links. */
     operationTimeModels: TimeModelRow[]
+    /** lib/carryOver's virtual links: add them to operationTimeModels for labour coverage only. */
+    carriedLinks: TimeModelRow[]
     /** Hop 3's jobs, with the line each one belongs to. `jobs.production_line_id` is the source
      * of truth for which line a piece of labour sits on (operation_times carries a copy stamped
      * from the job, but the job is the original), and it rides along here rather than being
@@ -628,7 +649,18 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
     timeIds.length, 'row(s). sample operation_time_ids:', timeIds.slice(0, 5)
   )
 
-  if (timeIds.length === 0) {
+  // Hop 1b: carry-over (lib/carryOver). The model's predecessor chain and those models' current
+  // records — an MY27 with nothing timed of its own can still have a carried total, so this is
+  // read before the "nothing timed" exit below.
+  const { data: self, error: selfError } = await supabase
+    .from('products').select('id, model, predecessor_id').eq('id', productId).maybeSingle()
+  if (selfError) {
+    logSupabaseError('hop 1b — products WHERE id (predecessor)', selfError)
+    throw new Error(selfError.message)
+  }
+  const carrySources = await fetchCarryOverSources(supabase, self ? [self] : [], new Set([productId]))
+
+  if (timeIds.length === 0 && carrySources.predecessorOf.size === 0) {
     console.warn(
       '[modelTotalMinutes] hop 1 returned 0 rows for productId', productId,
       '— either nothing has ever been timed for this model, or the id the page resolved does not',
@@ -636,9 +668,9 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
       'this hop, not a downstream averaging bug.'
     )
     return {
-      totalMinutes: 0, operations: [], uncounted: [],
+      totalMinutes: 0, operations: [], uncounted: [], carryOverModelById: carrySources.modelById, carried: new Map(),
       diagnostics: { resolvedProductId: productId, junctionLinkCount: 0, sampleOperationTimeIds: [], operationTimesFoundCount: 0, rawSumMinutes: 0 },
-      raw: { operations: [], operationTimes: [], operationTimeModels: [], jobs: [], modelOperations },
+      raw: { operations: [], operationTimes: [], operationTimeModels: [], carriedLinks: [], jobs: [], modelOperations },
     }
   }
 
@@ -682,13 +714,25 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
     )
   }
 
+  // Carry-over, over this model's rows plus its chain's (lib/carryOver). Done before hop 3: a
+  // carried operation usually has no record of this model's, so its id must be added there.
+  const linkRows: TimeModelRow[] = timeIds.map((id) => ({ operation_time_id: id, product_id: productId }))
+  const carry = applyCarryOver({
+    predecessorOf: carrySources.predecessorOf,
+    modelOperations: mergeRows(modelOperations, carrySources.modelOperations, (m) => `${m.operation_id}:${m.product_id}`),
+    operationTimes: mergeRows<TimeRow>(times, carrySources.operationTimes, (t) => t.id),
+    operationTimeModels: mergeRows(linkRows, carrySources.operationTimeModels, (l) => `${l.operation_time_id}:${l.product_id}`),
+  })
+  const carriedTimeIds = new Set(carry.virtualLinks.map((l) => l.operation_time_id))
+  const labourTimes = mergeRows<ModelTotalTimeRow>(times, carrySources.operationTimes.filter((t) => carriedTimeIds.has(t.id)), (t) => t.id)
+
   // Hop 3: operations + jobs, purely to label each row (name lookups, not filters) — every
   // operation_id / job_id that showed up in hop 2 is looked up as-is, regardless of line. The
   // one exception is is_active: a retired operation (merged away on /tryouts) is excluded, and
   // since a merge moves every operation_time onto the keeper before retiring, it has no times
   // left to contribute — the total is unchanged by the merge, it just stops being attributed to
   // a name nobody can see any more.
-  const opIds = [...new Set(times.map((t) => t.operation_id as string))]
+  const opIds = [...new Set([...times.map((t) => t.operation_id as string), ...[...carry.carried.values()].map((c) => c.operationId)])]
   // Chunked for the same reason as hop 2. The is_active filter stays INSIDE the chunk callback,
   // so every chunk carries it and the result set is identical to the single-request version.
   const operations = await selectIn<{ id: string; name: string; job_id: string; primary_operator_id: string | null; secondary_operator_id: string | null }>(
@@ -717,12 +761,18 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
   // operations that APPLY to this model — modelTotalMinutes itself; this function only fixes
   // *what* gets fed into it. The same rows under RECORDED_PAIRS give every figure, linked or not;
   // the difference is the uncounted list.
-  const linkRows: TimeModelRow[] = timeIds.map((id) => ({ operation_time_id: id, product_id: productId }))
-  const result = modelTotalMinutes({ productId, operations, jobs, operationTimes: times, operationTimeModels: linkRows, scope: appliedScope(modelOperations) })
+  // Carried rows ride on the virtual links; recorded (the uncounted list) stays on the real ones.
+  const result = modelTotalMinutes({
+    productId, operations, jobs, operationTimes: labourTimes, operationTimeModels: withCarriedLinks(linkRows, carry),
+    scope: appliedScope(modelOperations), carried: carry.carried,
+  })
   const recorded = modelTotalMinutes({ productId, operations, jobs, operationTimes: times, operationTimeModels: linkRows, scope: RECORDED_PAIRS })
   const countedOpIds = new Set(result.operations.map((r) => r.operationId))
   const uncounted = recorded.operations.filter((r) => !countedOpIds.has(r.operationId))
-  const uncountedMinutes = recorded.totalMinutes - result.totalMinutes
+  // Carried minutes are in the total and in no raw row of this model's: taken out before the
+  // reconciliation below, which is about this model's own records.
+  const carriedMinutes = result.operations.filter((r) => r.carriedFromProductId).reduce((sum, r) => sum + r.minutes, 0)
+  const uncountedMinutes = recorded.totalMinutes - (result.totalMinutes - carriedMinutes)
 
   const rawSumMinutes = times.reduce((sum, t) => sum + (t.total_minutes ?? 0), 0)
   console.log(
@@ -740,7 +790,7 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
    * isn't. That residue is times whose operation never reached a row (hop 3 filters operations
    * to is_active, so a retired one's times land here), i.e. a genuine short-fall.
    */
-  const currentMinutes = result.totalMinutes
+  const currentMinutes = result.totalMinutes - carriedMinutes
   // Retired and hidden records are neither the figure nor its history; counted apart so they
   // don't read as unaccounted-for minutes. An excluded archived record is counted here, not as
   // archived.
@@ -776,6 +826,8 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
   return {
     ...result,
     uncounted,
+    carryOverModelById: carrySources.modelById,
+    carried: carry.carried,
     diagnostics: {
       resolvedProductId: productId,
       junctionLinkCount: timeIds.length,
@@ -785,8 +837,9 @@ export async function fetchModelTotal(supabase: SupabaseClient, productId: strin
     },
     raw: {
       operations: operations.map((o) => ({ id: o.id, job_id: o.job_id, primary_operator_id: o.primary_operator_id, secondary_operator_id: o.secondary_operator_id })),
-      operationTimes: times.map((t) => ({ id: t.id, operation_id: t.operation_id, is_estimated: t.is_estimated, is_active: t.is_active, is_hidden: t.is_hidden, operations: t.operations })),
+      operationTimes: labourTimes.map((t) => ({ id: t.id, operation_id: t.operation_id, is_estimated: t.is_estimated, is_active: t.is_active, is_hidden: t.is_hidden, operations: t.operations })),
       operationTimeModels: linkRows,
+      carriedLinks: carry.virtualLinks,
       jobs: jobs.map((j) => ({ id: j.id, name: j.name, production_line_id: j.production_line_id, is_active: j.is_active })),
       modelOperations,
     },

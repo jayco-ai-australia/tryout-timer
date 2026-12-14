@@ -306,7 +306,9 @@ export default function EstimateClient({ lines, userId, target }: Props) {
   )
 
   /** The figure a cell stands at right now: measured, else a valid draft, else the saved
-   * estimate. null for nothing (or for a draft that isn't a number — flagged separately). */
+   * estimate. null for nothing (or for a draft that isn't a number — flagged separately).
+   * The model's OWN figure only: a carried-over one (carriedOf) is never a source to copy or
+   * extrapolate from — only the job totals add it in. */
   const valueOf = useCallback((operationId: string, productId: string): number | null => {
     const state = stateOf(operationId, productId)
     if (state?.kind === 'measured') return state.minutes
@@ -315,6 +317,14 @@ export default function EstimateClient({ lines, userId, target }: Props) {
     if (draft && draft.raw.trim() !== '') return parseMinutes(draft.raw)
     return state?.kind === 'estimated' ? state.minutes : null
   }, [stateOf, drafts])
+  /** The figure CARRIED OVER from the predecessor model year (lib/carryOver) that this cell is
+   * showing: it has no record of its own and nothing typed over it. null otherwise. */
+  const carriedOf = useCallback((operationId: string, productId: string) => {
+    const key = operationProductKey(operationId, productId)
+    const draft = drafts.get(key)
+    if (stateOf(operationId, productId) || (draft && (draft.remove || draft.raw.trim() !== ''))) return null
+    return grid?.carried.get(key) ?? null
+  }, [stateOf, drafts, grid])
 
   // ── The model filter ─────────────────────────────────────────────────────────────────────
   const lineName = useCallback((id: string | null) => lines.find((l) => l.id === id)?.name ?? 'No line', [lines])
@@ -523,8 +533,10 @@ export default function EstimateClient({ lines, userId, target }: Props) {
     (operationId: string, productId: string) =>
       isEditable(operationId, productId) && !isExcluded(operationId, productId) &&
       valueOf(operationId, productId) == null && !isMarkedNa(operationId, productId) &&
+      // A carried-over figure is a figure: a bulk fill leaves it, only typing replaces it.
+      !carriedOf(operationId, productId) &&
       !drafts.get(operationProductKey(operationId, productId))?.remove,
-    [isEditable, isExcluded, valueOf, isMarkedNa, drafts],
+    [isEditable, isExcluded, valueOf, carriedOf, isMarkedNa, drafts],
   )
   const selectedOnScreen = columns.filter((p) => selectedTargets.has(p.id) && p.id !== activeSource)
   /** Ticked model headings narrow both bulk tools; with none ticked they reach every model on screen. */
@@ -564,7 +576,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
       for (const t of fillRange) {
         if (stateOf(o.id, t.id)?.kind === 'measured') { skipped.measured += 1; continue }
         if (isExcluded(o.id, t.id) || isMarkedNa(o.id, t.id)) { skipped.notApplicable += 1; continue }
-        if (valueOf(o.id, t.id) != null || drafts.get(operationProductKey(o.id, t.id))?.remove) { skipped.filled += 1; continue }
+        if (valueOf(o.id, t.id) != null || carriedOf(o.id, t.id) || drafts.get(operationProductKey(o.id, t.id))?.remove) { skipped.filled += 1; continue }
         writes.push({
           operationId: o.id, productId: t.id, minutes, existing: null,
           linked: grid.links.has(operationProductKey(o.id, t.id)), excluded: false,
@@ -811,15 +823,16 @@ export default function EstimateClient({ lines, userId, target }: Props) {
   // figure on an unlinked cell is shown but not counted; a cell marked n/a drops out.
   // Keyed `${jobId}|${productId}` — each stacked job carries its own total.
   const totals = useMemo(() => {
-    const out = new Map<string, { minutes: number; filled: number; applies: number; estimated: boolean }>()
+    const out = new Map<string, { minutes: number; filled: number; applies: number; estimated: boolean; carried: number }>()
     if (!grid) return out
     for (const job of viewJobs) for (const p of columns) {
-      let minutes = 0, filled = 0, applies = 0, estimated = false
+      let minutes = 0, filled = 0, applies = 0, estimated = false, carried = 0
       for (const o of allOps) {
         if (o.job_id !== job.id) continue
         const state = stateOf(o.id, p.id)
         if (isMarkedNa(o.id, p.id)) continue
-        const v = valueOf(o.id, p.id)
+        // The model's own figure, else the carried-over one: the total is the model's labour.
+        const v = valueOf(o.id, p.id) ?? carriedOf(o.id, p.id)?.minutes ?? null
         // A typed draft over an unlinked cell links it on save, so it applies from now.
         const draft = drafts.get(operationProductKey(o.id, p.id))
         const typed = !!draft && !draft.remove && draft.raw.trim() !== '' && state?.kind !== 'measured'
@@ -828,12 +841,13 @@ export default function EstimateClient({ lines, userId, target }: Props) {
         if (v == null) continue
         minutes += v
         filled += 1
-        if (state?.kind !== 'measured') estimated = true
+        if (carriedOf(o.id, p.id)) carried += 1
+        else if (state?.kind !== 'measured') estimated = true
       }
-      out.set(`${job.id}|${p.id}`, { minutes, filled, applies, estimated })
+      out.set(`${job.id}|${p.id}`, { minutes, filled, applies, estimated, carried })
     }
     return out
-  }, [grid, viewJobs, allOps, columns, stateOf, isLinked, isMarkedNa, valueOf, drafts])
+  }, [grid, viewJobs, allOps, columns, stateOf, isLinked, isMarkedNa, valueOf, carriedOf, drafts])
 
   // ── Notes on a figure ────────────────────────────────────────────────────────────────────
   // A note belongs to one recording, never to a cell. Every cell with a time gets the icon; the
@@ -1046,7 +1060,11 @@ export default function EstimateClient({ lines, userId, target }: Props) {
     // The stored decision, untouched: struck "n/a", hatched (typing "x" over it is no change).
     const showExcluded = excluded && !dirty && !invalid && (draft == null || markedNa || raw.trim() === '')
     const faint = !dirty && !naPending && !naBlocked && !showExcluded && saved == null && !linked
+    // Carried over (lib/carryOver): shown as the placeholder on a light-blue cell, so typing
+    // replaces it — an estimate saved here is the model's own figure and wins outright.
+    const carried = linked && !markedNa && !dirty && !invalid ? carriedOf(o.id, p.id) : null
     const cls = ['est-td', 'est-td-input',
+      carried ? 'est-carried' : '',
       showExcluded ? 'est-excluded' : '',
       saved != null && !dirty && !markedNa && !removing ? 'est-estimated' : '',
       removing ? 'est-rm-pending' : '',
@@ -1065,6 +1083,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
             : dirty && excluded ? `Saving withdraws the not-applicable decision, links ${o.name} to ${p.model} and records this estimate`
             : dirty && !linked ? `Saving links ${o.name} to ${p.model} (it applies) and records this estimate`
             : saved != null ? `Saved estimate ${fmtMinutes(saved)}${linked ? '' : ` — not counted: ${o.name} isn’t linked to ${p.model}`} — Esc to revert`
+              : carried ? `Carried over from ${carried.fromModel}: ${fmtMinutes(carried.minutes)} — ${p.model} has no time of its own for ${o.name}. Type an estimate to give it its own figure, which replaces this one.`
               : linked ? `${o.name} applies to ${p.model}, nothing recorded — type an estimate`
                 : `Undecided — nobody has said whether ${o.name} is done on ${p.model}. Type a figure to apply it, or × for not applicable.`
     // The × wherever the decision isn't already recorded — and NOT AT ALL over measured history
@@ -1085,7 +1104,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
           className="est-input"
           inputMode="decimal"
           aria-label={`${o.name} on ${p.model}, minutes`}
-          placeholder={saved != null ? String(saved) : excluded ? NA_TEXT : ''}
+          placeholder={saved != null ? String(saved) : excluded ? NA_TEXT : carried ? fmtMinutes(carried.minutes) : ''}
           value={raw}
           readOnly={removing}
           onChange={(e) => setDraft(o.id, p.id, e.target.value)}
@@ -1149,8 +1168,8 @@ export default function EstimateClient({ lines, userId, target }: Props) {
           return (
             <td
               key={p.id}
-              className={`est-tf${t.estimated ? ' est-tf-est' : ' est-tf-measured'}`}
-              title={`${t.filled} of ${t.applies} operations have a figure${t.estimated ? ' — includes estimates' : ' — all measured'}`}
+              className={`est-tf${t.estimated ? ' est-tf-est' : t.carried > 0 ? ' est-tf-carried' : ' est-tf-measured'}`}
+              title={`${t.filled} of ${t.applies} operations have a figure${t.estimated ? ' — includes estimates' : t.carried > 0 ? '' : ' — all measured'}${t.carried > 0 ? ` — ${t.carried} carried over from the previous model year` : ''}`}
             >
               {fmtMinutes(t.minutes)}{complete ? '' : '*'}
               <span className="est-tf-count">{t.filled}/{t.applies}</span>
@@ -1350,6 +1369,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
           <div className="est-legend">
             <span><span className="est-swatch est-measured" />Measured — the evidence, read-only</span>
             <span><span className="est-swatch est-estimated" />Saved estimate — editable</span>
+            <span><span className="est-swatch est-carried" />Carried over from the previous model year — type to estimate this model&rsquo;s own</span>
             <span><span className="est-swatch" />Applies, nothing recorded — a gap to fill</span>
             <span><span className="est-swatch est-unlinked" />Undecided — not linked, nobody has said; type a figure to apply it</span>
             <span><span className="est-swatch est-excluded" />Decided not applicable — kept; type a figure to overturn it</span>
@@ -1577,7 +1597,7 @@ export default function EstimateClient({ lines, userId, target }: Props) {
                       <ul className="est-copy-skips">
                         {sk.measured > 0 && <li>{plural(sk.measured, 'cell')} already measured — never overwritten</li>}
                         {sk.notApplicable > 0 && <li>{plural(sk.notApplicable, 'cell')} marked not applicable</li>}
-                        {sk.filled > 0 && <li>{plural(sk.filled, 'cell')} already holding a figure (saved, typed, or marked for removal)</li>}
+                        {sk.filled > 0 && <li>{plural(sk.filled, 'cell')} already holding a figure (saved, typed, carried over from the previous model year, or marked for removal)</li>}
                         {sk.noSource > 0 && <li>{plural(sk.noSource, 'operation')} with no figure on {pl.sourceModel}</li>}
                         {pl.targets.length < pl.rangeCount && <li>{plural(pl.rangeCount - pl.targets.length, 'model')} in range receive nothing</li>}
                       </ul>

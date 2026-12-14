@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { computeCoverageCombos, estimateOnlyComboKeys, type CoverageOperationInput, type CoverageModelOperationInput } from '@/lib/coverage'
+import { carriedOnlyComboKeys } from '@/lib/carryOver'
 import { addOperationTimeNote, fetchModelTotal, historyLabel, jobCompleteness, parseCopiedFrom, recordOperationTime, type ModelTotalFetchResult, type ModelTotalOperationRow } from '@/lib/operationTimes'
 import { fmtDate, fmtHours, fmtMinutes, plural } from '@/lib/format'
 // The preview and the write now happen inside ModelUnlinkConfirm; this screen only names the
@@ -528,7 +529,9 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
   const [copiedSourceByOperation, setCopiedSourceByOperation] = useState<Record<string, string>>({})
   useEffect(() => {
     let cancelled = false
-    const rows = modelTotal?.operations ?? []
+    // A CARRIED row's record belongs to the predecessor: whether IT was copied is not a fact
+    // about this model's figure, which is marked carried over instead.
+    const rows = (modelTotal?.operations ?? []).filter((r) => !r.carriedFromProductId)
     const timeIds = [...new Set(rows.map((r) => r.currentTimeId).filter(Boolean))]
     if (timeIds.length === 0) { setCopiedSourceByOperation({}); return }
 
@@ -661,7 +664,7 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
   // walk the identical product_id → operation_time_models → operation_times join, so this can't
   // disagree with the breakdown/total the way a line-scoped fetch did.
   const modelCoverage = useMemo(() => {
-    if (!productId) return { combos: [], estimated: 0 }
+    if (!productId) return { combos: [], estimated: 0, carried: 0 }
     const opMap = new Map<string, { id: string; job_id: string }>()
     for (const o of requiredOps) opMap.set(o.id, { id: o.id, job_id: o.job_id })
     for (const o of modelTotal?.raw.operations ?? []) opMap.set(o.id, o)
@@ -678,14 +681,31 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
       operationTimes: modelTotal?.raw.operationTimes ?? [],
       operationTimeModels: modelTotal?.raw.operationTimeModels ?? [],
     }
-    const combos = computeCoverageCombos(inputs)
+    const ownCombos = computeCoverageCombos(inputs)
       .filter((c) => c.productId === productId)
+    // Carry-over (lib/carryOver): the same combos over this model's links plus the carried ones,
+    // so a job timed only on the predecessor counts as covered, and is said apart.
+    const carriedLinks = modelTotal?.raw.carriedLinks ?? []
+    const combos = carriedLinks.length === 0 ? ownCombos
+      : computeCoverageCombos({ ...inputs, operationTimeModels: [...inputs.operationTimeModels, ...carriedLinks] })
+        .filter((c) => c.productId === productId)
     // Of the timed jobs, those timed ONLY by estimates — said beside the coverage, never taken
-    // out of it (lib/coverage's estimateOnlyComboKeys, over the same inputs).
-    return { combos, estimated: estimateOnlyComboKeys(combos, inputs).size }
+    // out of it (lib/coverage's estimateOnlyComboKeys, over this model's own records) — and those
+    // timed ONLY by carried figures.
+    return { combos, estimated: estimateOnlyComboKeys(ownCombos, inputs).size, carried: carriedOnlyComboKeys(combos, ownCombos).size }
   }, [productId, requiredOps, requiredModelOps, modelTotal, jobPassesFilter])
   const modelCombos = modelCoverage.combos
   const jobsEstimated = modelCoverage.estimated
+  const jobsCarried = modelCoverage.carried
+
+  /** operation id → the model its figure is carried over from, for the breakdown's tag. */
+  const carriedSourceByOperation = useMemo(() => {
+    const out: Record<string, string> = {}
+    for (const r of modelTotal?.operations ?? []) {
+      if (r.carriedFromProductId) out[r.operationId] = modelTotal?.carryOverModelById.get(r.carriedFromProductId) ?? 'the previous model year'
+    }
+    return out
+  }, [modelTotal])
 
   const jobsRequired = modelCombos.length
   const jobsTimed = modelCombos.filter((c) => c.covered).length
@@ -1495,7 +1515,8 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
               <div className="stat-card-value">{jobsTimed} / {jobsRequired}</div>
               <div className="stat-card-sub">
                 {scopeLabel ? `${scopeLabel.toLowerCase()} jobs` : 'jobs'} timed for this model
-                {jobsEstimated > 0 && <>, of which <strong>{jobsEstimated}</strong> estimated</>} — timed
+                {jobsEstimated > 0 && <>, of which <strong>{jobsEstimated}</strong> estimated</>}
+                {jobsCarried > 0 && <>{jobsEstimated > 0 ? ' and ' : ', of which '}<strong>{jobsCarried}</strong> carried over</>} — timed
                 so far, not full labour content. Untimed operations contribute 0.
               </div>
             </div>
@@ -1658,6 +1679,7 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
                 onToggleJob={toggleJob}
                 operatorLabelFor={operatorLabelFor}
                 copiedSourceByOperation={copiedSourceByOperation}
+                carriedSourceByOperation={carriedSourceByOperation}
                 onAddTime={writer ? openAddTime : undefined}
                 onEditTimes={(operationId, operationName) => setEditTimesTarget({ operationId, operationName })}
                 onUnlinkJob={writer ? unlinkJob : undefined}
@@ -1765,7 +1787,8 @@ export default function ModelTotalClient({ lines, userId, role }: Props) {
                               </tr>
                               {g.rows.map((r) => (
                                 <tr key={r.operationId}>
-                                  <td className="mt-times-op">{r.operationName}</td>
+                                  {/* Carried over is said in words, which survive a mono printer. */}
+                                  <td className="mt-times-op">{r.operationName}{carriedSourceByOperation[r.operationId] ? ` · carried over from ${carriedSourceByOperation[r.operationId]}` : ''}</td>
                                   <td className="rp-num">{fmtMinutes(r.minutes)}m</td>
                                 </tr>
                               ))}

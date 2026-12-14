@@ -7,6 +7,7 @@ import {
 import { fetchScheduleWindow, type ScheduleWindow } from './schedule'
 import { fetchAllChunked, logSupabaseError, READ_CHUNK, type RangeableQuery } from './supabaseRead'
 import { selectIn } from './chunkedIn'
+import { applyCarryOver, fetchCarryOverSources, withCarriedLinks } from './carryOver'
 
 /**
  * ── /pre-assembly-coverage: what has been timed in the feeder areas, per scheduled model ─────
@@ -58,7 +59,7 @@ interface OperationRow { id: string; job_id: string }
 interface ModelOperationRow { operation_id: string; product_id: string }
 interface TimeRow extends TimeExclusionFlags { id: string; operation_id: string; total_minutes: number | null; superseded_by: string | null; chassis_id: string | null }
 interface TimeModelRow { operation_time_id: string; product_id: string }
-interface ProductRow { id: string; model: string; product_series: string | null; production_line_id: string | null }
+interface ProductRow { id: string; model: string; product_series: string | null; production_line_id: string | null; predecessor_id: string | null }
 
 /** One row of the report table: a product_series within one build line within one area. */
 export interface SeriesRow {
@@ -76,6 +77,12 @@ export interface SeriesRow {
   scheduled: number
   /** Covered models where SOME but not all applicable jobs are timed. A subset of `covered`. */
   partial: number
+  /** Of `covered`, the models covered ONLY by figures carried over from their predecessor model
+   * year (lib/carryOver) — no time of their own in this area yet. Said beside, never subtracted. */
+  carriedOnly: number
+  /** Of the covered models averaged into avgMinutes, how many have a carried-over figure in
+   * their area minutes. */
+  carriedInAvg: number
   /** Every scheduled model of this series with zero coverage in this area, A–Z. The full list —
    * the page decides how many to print. */
   missingModels: string[]
@@ -89,6 +96,8 @@ export interface BuildLineGroup {
   lineId: string
   lineName: string
   covered: number
+  /** Of `covered`, covered only by carried-over figures — see SeriesRow.carriedOnly. */
+  carriedOnly: number
   scheduled: number
   series: SeriesRow[]
 }
@@ -97,6 +106,8 @@ export interface AreaReport {
   lineId: string
   name: string
   covered: number
+  /** Of `covered`, covered only by carried-over figures — see SeriesRow.carriedOnly. */
+  carriedOnly: number
   scheduled: number
   /** False when this area has no recorded time against ANY scheduled model — the "No times
    * collected" case, which is reported rather than omitted. */
@@ -166,7 +177,7 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
   // chunk of N ids returns at most N rows and the response cap is unreachable. See lib/chunkedIn.
   const products = await selectIn<ProductRow>(window.productIds, async (chunk) => {
     const res = await supabase
-      .from('products').select('id, model, product_series, production_line_id')
+      .from('products').select('id, model, product_series, production_line_id, predecessor_id')
       .in('id', chunk)
     if (res.error) logSupabaseError('pre-assembly coverage — products WHERE id IN (…)', res.error)
     return res
@@ -254,7 +265,15 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
   // pass over everything; the per-area minutes below are lookups into it, not a second rule.
   // Gated on the applies-list (lib/labourScope): a time on an operation that doesn't apply to the
   // model is in no area's minutes, exactly as it is in no Matrix cell or Model Total.
-  const currentByPair = currentForOperation(operationTimes, operationTimeModels, appliedScope(modelOperations))
+  //
+  // Carry-over (lib/carryOver) first: an operation's records were read for EVERY model, so the
+  // predecessors' are already here and only the chains are read. Its virtual links join the real
+  // ones for the minutes and the coverage below; a model with no time of its own in an area shows
+  // its predecessor's.
+  const carrySources = await fetchCarryOverSources(supabase, products, new Set(), { chainsOnly: true })
+  const carry = applyCarryOver({ predecessorOf: carrySources.predecessorOf, modelOperations, operationTimes, operationTimeModels })
+  const labourLinks = withCarriedLinks(operationTimeModels, carry)
+  const currentByPair = currentForOperation(operationTimes, labourLinks, appliedScope(modelOperations))
 
   // ── 5. Partition by area ──────────────────────────────────────────────────────────────────
   const jobIdsByLine = new Map<string, Set<string>>()
@@ -308,13 +327,21 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
     )
     const areaTimes = operationTimes.filter((t) => areaOperationIds.has(t.operation_id))
     const areaTimeIds = new Set(areaTimes.map((t) => t.id))
-    const areaTimeModels = operationTimeModels.filter((tm) => areaTimeIds.has(tm.operation_time_id))
+    const areaTimeModels = labourLinks.filter((tm) => areaTimeIds.has(tm.operation_time_id))
+    const areaOwnTimeModels = operationTimeModels.filter((tm) => areaTimeIds.has(tm.operation_time_id))
 
     const combos = computeCoverageCombos({
       operations: areaOperations,
       modelOperations: areaModelOperations,
       operationTimes: areaTimes,
       operationTimeModels: areaTimeModels,
+    })
+    // The same without carry-over, only to say which covered models are covered by nothing else.
+    const ownCombos = carry.virtualLinks.length === 0 ? combos : computeCoverageCombos({
+      operations: areaOperations,
+      modelOperations: areaModelOperations,
+      operationTimes: areaTimes,
+      operationTimeModels: areaOwnTimeModels,
     })
 
     const byProduct = new Map<string, { required: number; covered: number }>()
@@ -324,6 +351,7 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
       if (c.covered) entry.covered += 1
       byProduct.set(c.productId, entry)
     }
+    const ownCoveredProducts = new Set(ownCombos.filter((c) => c.covered).map((c) => c.productId))
 
     /** This model's total labour in this area: the current figure for every one of the area's
      * operations that has one for it, summed. The same current-record-per-operation rule
@@ -351,26 +379,32 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
     }
 
     let areaCovered = 0
+    let areaCarriedOnly = 0
     const buildLines: BuildLineGroup[] = [...byLine.entries()].map(([lineId, seriesMap]) => {
       let lineCovered = 0
+      let lineCarriedOnly = 0
       let lineScheduled = 0
 
       const series: SeriesRow[] = [...seriesMap.entries()].map(([seriesName, seriesProducts]) => {
         let covered = 0
+        let carriedOnly = 0
         let partial = 0
         const missingModels: string[] = []
         const noApplicableJobs: string[] = []
         const coveredMinutes: number[] = []
+        let carriedInAvg = 0
 
         for (const p of seriesProducts) {
           const entry = byProduct.get(p.id) ?? { required: 0, covered: 0 }
           if (entry.covered > 0) {
             covered += 1
+            if (!ownCoveredProducts.has(p.id)) carriedOnly += 1
             // Strictly fewer covered than required — the definition of partial. `required` is
             // this model's own applicable set, so a model with one applicable job and one time
             // is full, not partial, however many jobs the area has for other models.
             if (entry.covered < entry.required) partial += 1
             coveredMinutes.push(areaMinutesFor(p.id))
+            if (areaOperations.some((op) => carry.carried.has(operationProductKey(op.id, p.id)))) carriedInAvg += 1
           } else {
             missingModels.push(p.model)
             if (entry.required === 0) noApplicableJobs.push(p.model)
@@ -378,6 +412,7 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
         }
 
         lineCovered += covered
+        lineCarriedOnly += carriedOnly
         lineScheduled += seriesProducts.length
 
         return {
@@ -386,6 +421,8 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
             ? null
             : coveredMinutes.reduce((sum, m) => sum + m, 0) / coveredMinutes.length,
           covered,
+          carriedOnly,
+          carriedInAvg,
           scheduled: seriesProducts.length,
           partial,
           missingModels: missingModels.sort((a, b) => a.localeCompare(b)),
@@ -400,10 +437,12 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
       })
 
       areaCovered += lineCovered
+      areaCarriedOnly += lineCarriedOnly
       return {
         lineId,
         lineName: lineSplit.name(lineId),
         covered: lineCovered,
+        carriedOnly: lineCarriedOnly,
         scheduled: lineScheduled,
         series,
       }
@@ -413,8 +452,10 @@ export async function fetchPreAssemblyCoverage(supabase: SupabaseClient): Promis
       lineId: area.id,
       name: area.name,
       covered: areaCovered,
+      carriedOnly: areaCarriedOnly,
       scheduled: scopedProducts.length,
-      hasTimes: areaTimeModels.some((tm) => scopedProductIds.has(tm.product_id)),
+      // OWN times only: a carried-over figure is not a time collected on this area for the model.
+      hasTimes: areaOwnTimeModels.some((tm) => scopedProductIds.has(tm.product_id)),
       jobCount: areaJobIds.size,
       buildLines,
       scheduledChassis: scopedProducts.reduce((sum, p) => sum + chassisFor(p.id), 0),

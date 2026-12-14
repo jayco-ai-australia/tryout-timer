@@ -4,6 +4,7 @@ import { fetchAllChunked, type RangeableQuery } from './supabaseRead'
 import { modelsForLine } from './lines'
 import { TIME_FLAG_COLUMNS, onlyCountedTimes, type TimeParentFlags } from './operationTimes'
 import type { Product } from './types'
+import { applyCarryOver, fetchCarryOverSources, mergeRows, type CarryOverResult } from './carryOver'
 
 /**
  * Everything computeCoverageCombos needs for ONE production line, read the way /dashboard
@@ -40,6 +41,10 @@ export interface LineCoverageInputs {
   operationTimes: LineCoverageTime[]
   operations: LineCoverageOperation[]
   jobs: { id: string; name: string }[]
+  /** Carry-over for these models (lib/carryOver). Its virtual links are NOT in
+   * operationTimeModels, which stays the models' own: add them (withCarriedLinks) for labour
+   * figures and coverage. `operationTimes` holds the predecessor records they point at. */
+  carry: CarryOverResult
 }
 
 /**
@@ -142,5 +147,17 @@ export async function fetchLineCoverageInputs(
     jobs.push(...(data ?? []) as { id: string; name: string }[])
   }
 
-  return { products, modelOperations, operationTimeModels, operationTimes, operations, jobs }
+  // ── 5. Carry-over (lib/carryOver) ─────────────────────────────────────────────────
+  // The predecessor chains, and the rows of predecessors not among these models; their
+  // records join operationTimes (only virtual links point at them), the rest goes to the rule only.
+  const sources = await fetchCarryOverSources(supabase, products, new Set(productIds))
+  const allTimes = mergeRows<LineCoverageTime>(operationTimes, sources.operationTimes, (t) => t.id)
+  const carry = applyCarryOver({
+    predecessorOf: sources.predecessorOf,
+    modelOperations: mergeRows(modelOperations, sources.modelOperations, (m) => `${m.operation_id}:${m.product_id}`),
+    operationTimes: allTimes,
+    operationTimeModels: mergeRows(operationTimeModels, sources.operationTimeModels, (l) => `${l.operation_time_id}:${l.product_id}`),
+  })
+
+  return { products, modelOperations, operationTimeModels, operationTimes: allTimes, operations, jobs, carry }
 }

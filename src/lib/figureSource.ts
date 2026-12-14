@@ -1,7 +1,7 @@
 import type { OperationTimeStat } from './operationTimes'
 
 /**
- * ── Where a FIGURE came from: measured or estimated ────────────────────────────────────────
+ * ── Where a FIGURE came from: measured, estimated or carried over ──────────────────────────
  *
  * The one rule for colouring a minutes figure green (measured) or orange (estimated). Written
  * for the Labour Matrix and moved here unchanged so /collect's Models — coverage badges answer
@@ -19,7 +19,15 @@ import type { OperationTimeStat } from './operationTimes'
  * without the estimates?"; this one asks "is any of this number inferred?".
  */
 
-export type FigureSource = 'measured' | 'estimated'
+/**
+ * 'carried' (Dec 2026, lib/carryOver): the model has no record of its own for the operation and
+ * shows its predecessor's figure. One (operation, model) figure is exactly one of the three:
+ * carried if it came from the predecessor (whatever that record was), else estimated or measured
+ * by its own record. A figure built from several (step 2) is estimated if any own part is an
+ * estimate, else carried if any part is carried, else measured: the label names the least
+ * certain kind of number in it that the model's own records stand behind.
+ */
+export type FigureSource = 'measured' | 'estimated' | 'carried'
 
 /** The ids of the estimated records among `times`, for isEstimatedFigure. */
 export function estimatedTimeIds(times: { id: string; is_estimated: boolean }[]): Set<string> {
@@ -32,8 +40,10 @@ export function isEstimatedFigure(stat: Pick<OperationTimeStat, 'currentId'>, es
 }
 
 /** Step 2 — the source of a figure built from `timedCount` figures, `estimatedCount` of them
- * estimated (step 1). Null when nothing is timed: there is no figure to source. */
-export function figureSource(timedCount: number, estimatedCount: number): FigureSource | null {
+ * the model's own estimates and `carriedCount` of them carried over (step 1; the two never
+ * overlap). Null when nothing is timed: there is no figure to source. */
+export function figureSource(timedCount: number, estimatedCount: number, carriedCount = 0): FigureSource | null {
   if (timedCount === 0) return null
-  return estimatedCount > 0 ? 'estimated' : 'measured'
+  if (estimatedCount > 0) return 'estimated'
+  return carriedCount > 0 ? 'carried' : 'measured'
 }

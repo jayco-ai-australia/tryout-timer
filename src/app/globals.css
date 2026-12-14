@@ -50,6 +50,10 @@ table { text-indent: 0; border-color: inherit; border-collapse: collapse; }
      0.0, which never carries one) keeps its contrast: black on either is >15:1, --green-deep >6:1. */
   --measured-bg:  #e2f4e8;
   --estimated-bg: #fde7cc;
+  /* Carried over from the predecessor model year (lib/carryOver): not this model's own record.
+     A cool tint, so it can't be read as either of the two above. Black >15:1, --green-deep >6:1. */
+  --carried-bg:   #dfe9f7;
+  --carried-fg:   #1d4f8f;
 }
 
 /* ── Base ──────────────────────────────────────────────────── */
@@ -199,6 +203,7 @@ body {
    text colours /estimate's notes use on the same fills. */
 .badge-measured  { background: var(--measured-bg);  color: var(--green-deep); }
 .badge-estimated { background: var(--estimated-bg); color: #9a4a00; }
+.badge-carried   { background: var(--carried-bg);   color: var(--carried-fg); }
 
 /* Live dot */
 .live-dot {
@@ -3367,6 +3372,9 @@ body {
    so its red is never sat on a tint. The hover rule above would otherwise wipe these out. */
 .lm-src-measured, .lm-table tbody tr:hover .lm-td.lm-src-measured { background: var(--measured-bg); }
 .lm-src-estimated, .lm-table tbody tr:hover .lm-td.lm-src-estimated { background: var(--estimated-bg); }
+/* Light blue: carried over from the predecessor model year, with no own estimate in it (an own
+   estimate still makes the cell orange — see lib/figureSource). */
+.lm-src-carried, .lm-table tbody tr:hover .lm-td.lm-src-carried { background: var(--carried-bg); }
 .lm-legend-sep { width: 1px; height: 16px; background: var(--border); }
 
 /* ── The three marked states ─────────────────────────────────────────────────────────────
@@ -4048,6 +4056,7 @@ body {
 
 .est-measured { background: var(--measured-bg); }
 .est-estimated { background: var(--estimated-bg); }
+.est-carried { background: var(--carried-bg); }
 .est-dirty { background: var(--blue-light); }
 .est-dirty .est-input { font-weight: 700; color: var(--blue-dark); }
 .est-invalid { box-shadow: inset 0 0 0 2px var(--red); }
@@ -4390,3 +4399,13 @@ body {
   .info-table th, .info-table td { padding: 2mm 3mm; border-bottom: 0.75pt solid #999; }
   .info-table thead th { font-size: 8.5pt; border-bottom: 1pt solid #000; }
 }
+
+/* Model Total's carried-over tag (lib/carryOver): the copied tag's shape, carry-over's colours. */
+.mt-copied.badge-carried { color: var(--carried-fg); border-color: transparent; text-transform: none; letter-spacing: 0; }
+/* /estimate: a job total that includes carried-over figures and no own estimate. */
+.est-tf-carried { color: var(--carried-fg); }
+.est-carried .est-input::placeholder { color: var(--carried-fg); opacity: 1; }
+/* Dashboard priority table and pre-assembly report: "N carried" beside a figure that includes
+   carried-over operations (lib/carryOver). */
+.dash-carried { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px; font-family: inherit; }
+.pac-carried { color: var(--carried-fg); font-size: 0.85em; }

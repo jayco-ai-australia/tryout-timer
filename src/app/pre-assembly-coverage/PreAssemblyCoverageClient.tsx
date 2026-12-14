@@ -247,6 +247,7 @@ function AreaSection({ area, windowLabel, scheduleWindow, unresolved }: {
         <h2 className="pac-area-name">{area.name}</h2>
         <span className="pac-area-coverage">
           Coverage: {area.covered} of {area.scheduled} scheduled models
+          {area.carriedOnly > 0 && <>, of which {area.carriedOnly} only carried over from the previous model year</>}
         </span>
       </div>
 
@@ -273,6 +274,7 @@ function AreaSection({ area, windowLabel, scheduleWindow, unresolved }: {
                   under the line that builds it, never under the area that feeds it. */}
               <p className="pac-line-name">
                 {line.lineName} — {line.covered} of {line.scheduled} models
+                {line.carriedOnly > 0 && <> ({line.carriedOnly} only carried over)</>}
               </p>
               <table className="pac-table rp-table">
                 <thead>
@@ -295,7 +297,10 @@ function AreaSection({ area, windowLabel, scheduleWindow, unresolved }: {
                           read as a count rather than an average. Em dash where nothing in the
                           series is covered: there is no mean of an empty set, and 0.0 would
                           claim the work takes no time. */}
-                      <td className="pac-num rp-num">{row.avgMinutes === null ? '—' : row.avgMinutes.toFixed(1)}</td>
+                      <td className="pac-num rp-num" title={row.carriedInAvg > 0 ? `${row.carriedInAvg} of the ${row.covered} models averaged include figures carried over from the previous model year` : undefined}>
+                        {row.avgMinutes === null ? '—' : row.avgMinutes.toFixed(1)}
+                        {row.avgMinutes !== null && row.carriedInAvg > 0 && <span className="pac-carried"> · {row.carriedInAvg} carried</span>}
+                      </td>
                       <td className="pac-num rp-num">{row.covered}</td>
                       <td className="pac-num rp-num">{row.scheduled}</td>
                       <td className="pac-num rp-num">{row.partial}</td>
@@ -328,6 +333,8 @@ function AreaSection({ area, windowLabel, scheduleWindow, unresolved }: {
         )}
         Partial counts covered models where some, but not all, of their applicable jobs are timed.
         Avg mins is the mean total {area.name.toLowerCase()} minutes across covered models only.
+        {' '}A model with no time of its own for an operation counts the previous model year&rsquo;s
+        figure, carried over; those are in both figures.
       </p>
     </section>
   )

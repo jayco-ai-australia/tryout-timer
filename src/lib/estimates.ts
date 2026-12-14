@@ -6,9 +6,10 @@ import {
   TIME_FLAG_COLUMNS, currentForOperation, fetchOperationTimeModelLinks, isMeasuredCurrent,
   PLACEHOLDER_OPERATOR_NAME, addOperationTimeNote, operationProductKey, recordOperationTime,
   splitOperationTimeForModel, updateOperationTime,
-  RECORDED_PAIRS, type TimeRow,
+  RECORDED_PAIRS, appliedScope, type TimeRow,
 } from './operationTimes'
 import { fetchAllChunked, READ_CHUNK, type RangeableQuery } from './supabaseRead'
+import { applyCarryOver, fetchCarryOverSources, withCarriedLinks } from './carryOver'
 import type { OperationTime, Product } from './types'
 
 /**
@@ -106,6 +107,11 @@ export interface EstimateGrid {
    * operation or two operators on one van can leave several. Every cell with a figure appears,
    * notes or not. */
   records: Map<string, EstimateCellRecord[]>
+  /** Keyed operationProductKey: cells with NO record of the model's own that show the predecessor
+   * model year's figure (lib/carryOver) — linked pairs only. Not a cell state: the cell stays an
+   * empty input, and an estimate typed into it becomes the model's own figure, which replaces the
+   * carried one outright. Never a SOURCE for extrapolation either: that is measured evidence only. */
+  carried: Map<string, { minutes: number; fromModel: string }>
 }
 
 interface GridTimeRow extends TimeRow { is_estimated: boolean; created_at: string }
@@ -130,7 +136,7 @@ export async function fetchEstimateGrid(supabase: SupabaseClient, jobIds: string
   )
   operations.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
   const opIds = operations.map((o) => o.id)
-  if (opIds.length === 0) return { operations, products: [], links: new Set(), cells: new Map(), exclusions: new Set(), measuredHistory: new Set(), records: new Map() }
+  if (opIds.length === 0) return { operations, products: [], links: new Set(), cells: new Map(), exclusions: new Set(), measuredHistory: new Set(), records: new Map(), carried: new Map() }
 
   const modelOperations = await fetchLinksForOperations(supabase, opIds)
   const exclusionRows = await fetchAllChunked<{ operation_id: string; product_id: string }>(
@@ -242,11 +248,26 @@ export async function fetchEstimateGrid(supabase: SupabaseClient, jobIds: string
   ])]
   const products = await selectIn<Product>(productIds, async (chunk) => supabase.from('products').select('*').in('id', chunk))
 
+  // Carry-over (lib/carryOver). Records were read by OPERATION, for every model, so the
+  // predecessors' are already here: only the chains are read. Labour scope (the applies-list),
+  // exactly as every labour screen.
+  const carrySources = await fetchCarryOverSources(supabase, products, new Set(), { chainsOnly: true })
+  const carry = applyCarryOver({ predecessorOf: carrySources.predecessorOf, modelOperations, operationTimes: times, operationTimeModels: timeModels })
+  const carried = new Map<string, { minutes: number; fromModel: string }>()
+  if (carry.carried.size > 0) {
+    const labourStats = currentForOperation(times, withCarriedLinks(timeModels, carry), appliedScope(modelOperations))
+    for (const [key, c] of carry.carried) {
+      const stat = labourStats[key]
+      if (stat && !cells.has(key)) carried.set(key, { minutes: stat.minutes, fromModel: carrySources.modelById.get(c.sourceProductId) ?? 'the previous model year' })
+    }
+  }
+
   return {
     operations, products, links, cells,
     exclusions: new Set(exclusionRows.map((r) => operationProductKey(r.operation_id, r.product_id))),
     measuredHistory: measuredPairsOf(times, timeModels),
     records,
+    carried,
   }
 }
 
