@@ -17,6 +17,7 @@ import { compareSections } from '@/lib/sections'
 import { fetchFutureBuilds, fmtScheduleDate, todayIsoDate, type FutureBuildSummary } from '@/lib/schedule'
 import { fmtHours, fmtMinutes, plural } from '@/lib/format'
 import { usePersistedFilter, usePersistedState } from '@/lib/useLocalStorage'
+import { usePageSetup } from '@/lib/usePageSetup'
 // THE series-grouped multi-select model list — the same component /collect's Models pane,
 // /setup's BulkModelLinkDrawer and the Add Time drawer render. It is presentational and fully
 // controlled, so a host drives it by choosing what to pass in; the search box below is this
@@ -189,6 +190,34 @@ const EMPTY: React.CSSProperties = { textAlign: 'center', color: 'var(--text-mut
  */
 const PRINT_BAND_COLUMNS_JOB = 22
 const PRINT_BAND_COLUMNS_ROLLUP = 26
+
+/**
+ * The paper for each printout, pinned through lib/usePageSetup so it wins whatever route was
+ * loaded before (see that hook). The matrix copy is identical to ./print.css. The exceptions
+ * list is four narrow columns, so it goes on A4 portrait like /model-total's sheets.
+ * Module-level so each hook's effect runs once per mount.
+ */
+const MATRIX_PAGE_CSS = '@page { size: A3 landscape; margin: 9mm 10mm; }'
+const EXCEPTIONS_PAGE_CSS = '@page { size: A4 portrait; margin: 12mm; }'
+
+/** Which document Print mounts. */
+type PrintMode = 'matrix' | 'exceptions'
+
+/**
+ * ── Exceptions ─────────────────────────────────────────────────────────────────────────────
+ *
+ * An exception is a JOB-LEVEL red cell: the job applies to the model and none of its operations
+ * has a figure, neither the model's own record nor one carried over from the previous model
+ * year. That is `cells`' `applies && timedOps === 0`, the same test Cell uses to draw red 0.0.
+ *
+ * Always job level, whatever the grain: a job is what someone goes and times. The grain only
+ * groups the list (by section or team under each model). So at Section or Team grain the list
+ * also holds the untimed jobs inside a column that is only partly timed, whose cell on screen is
+ * an underlined figure rather than red.
+ */
+interface ExceptionJob { job: JobRow; section: string; team: string; operations: number }
+interface ExceptionGroup { key: string; label: string; jobs: ExceptionJob[] }
+interface ExceptionModel { product: Product; schedule: FutureBuildSummary | undefined; groups: ExceptionGroup[]; count: number }
 
 // groupProducts — the type → series row grouping — lives in lib/productGroups so /estimate's
 // model columns break the range the same way these rows do.
@@ -413,6 +442,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   const [storedGrain, setGrain] = usePersistedFilter('labourMatrix.grain', 'job')
   /** Persisted; an unrecognised stored value is Job. */
   const grain: Grain = GRAINS.some((g) => g.key === storedGrain) ? (storedGrain as Grain) : 'job'
+
+  /** The summary line and the colour key, behind the (i) beside the title. Closed by default, so
+   * the grid starts higher on a tablet. Persisted as '1' / '0' like Future builds only. */
+  const [storedInfoOpen, setStoredInfoOpen] = usePersistedFilter('labourMatrix.infoOpen', '0')
+  const infoOpen = storedInfoOpen === '1'
 
   const [source, setSource] = useState<MatrixSource>(EMPTY_SOURCE)
 
@@ -1544,6 +1578,56 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     [visibleProducts, rowTotals],
   )
 
+  /**
+   * The exceptions under the current filters: see ExceptionModel. Walks the visible models and
+   * the columns in grid order (team, then section sequence, then job), so each model's list reads
+   * in production order and a print matches what is on screen.
+   *
+   * Models are ordered by their first online date, soonest first, and those with nothing booked
+   * come last (A–Z), so the vans being built soonest are at the top of the sheet.
+   */
+  const exceptions = useMemo(() => {
+    const jobById = new Map(source.jobs.map((j) => [j.id, j]))
+    const teamName = (id: string | null | undefined) => (id ? source.teams.find((t) => t.id === id)?.name ?? 'Unknown team' : 'No team')
+    const models: ExceptionModel[] = []
+    let total = 0
+    for (const p of visibleProducts) {
+      const groups: ExceptionGroup[] = []
+      let count = 0
+      for (const col of columns) {
+        const jobs: ExceptionJob[] = []
+        for (const jobId of col.jobIds) {
+          const cell = cells.get(`${jobId}:${p.id}`)
+          const job = jobById.get(jobId)
+          if (!job || !cell || !cell.applies || cell.timedOps > 0) continue
+          const section = hierarchy.sectionOf.get(jobId) ?? null
+          jobs.push({ job, section: section?.name ?? 'No section', team: teamName(section?.team_id), operations: cell.totalOps })
+        }
+        if (jobs.length === 0) continue
+        // Job grain: one job per column, so consecutive jobs share one unlabelled group.
+        if (grain === 'job') {
+          const last = groups[groups.length - 1]
+          if (last) last.jobs.push(...jobs)
+          else groups.push({ key: 'jobs', label: '', jobs })
+        } else {
+          groups.push({ key: col.key, label: col.label, jobs })
+        }
+        count += jobs.length
+      }
+      if (count === 0) continue
+      models.push({ product: p, schedule: source.futureByProductId.get(p.id), groups, count })
+      total += count
+    }
+    models.sort((a, b) => {
+      if (a.schedule && b.schedule) {
+        return a.schedule.nextOnLine.localeCompare(b.schedule.nextOnLine) || a.product.model.localeCompare(b.product.model)
+      }
+      if (a.schedule || b.schedule) return a.schedule ? -1 : 1
+      return a.product.model.localeCompare(b.product.model)
+    })
+    return { models, total }
+  }, [visibleProducts, columns, cells, grain, source.jobs, source.teams, source.futureByProductId, hierarchy])
+
   /** The same rows, under type and series headings — display only; see groupProducts. */
   const productGroups = useMemo(() => groupProducts(visibleProducts), [visibleProducts])
 
@@ -1650,12 +1734,25 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   // sheets are. It is a second copy of a grid that can run to 9,000 cells; keeping it in the DOM
   // permanently would double the node count of the heaviest screen in the app for the sake of
   // something nobody has asked for yet.
-  const [printing, setPrinting] = useState(false)
+  const [printMode, setPrintMode] = useState<PrintMode | null>(null)
   // Stamped when Print is pressed rather than at render: this component server-renders too, and
   // a date evaluated during render would differ between the server and client markup.
   const [printedAt, setPrintedAt] = useState<string | null>(null)
-  function handlePrint() {
-    setPrinting(true)
+  // One pinned <style> per document. Pressing a Print button moves that document's paper last
+  // in <head>, so it wins over the other one and over any route visited earlier in the tab.
+  // The matrix hook runs last, so until a button is pressed its A3 is the paper (as before).
+  const pinExceptionsPage = usePageSetup(EXCEPTIONS_PAGE_CSS)
+  const pinMatrixPage = usePageSetup(MATRIX_PAGE_CSS)
+  /** Set when Print exceptions is pressed and there are none, so the bar can say so instead of
+   * printing an empty sheet. Cleared as soon as the filters change the count. */
+  const [noExceptionsNote, setNoExceptionsNote] = useState(false)
+  useEffect(() => { setNoExceptionsNote(false) }, [exceptions])
+  function handlePrint(mode: PrintMode) {
+    if (mode === 'exceptions' && exceptions.total === 0) { setNoExceptionsNote(true); return }
+    setNoExceptionsNote(false)
+    if (mode === 'matrix') pinMatrixPage()
+    else pinExceptionsPage()
+    setPrintMode(mode)
     setPrintedAt(new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }))
     // Two frames so the sheet is mounted AND painted before the dialog snapshots the page — it
     // does not exist in the DOM until this render commits.
@@ -1664,11 +1761,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   // The document stays mounted after the dialog closes; there is no reliable cross-browser
   // "printed" event, and afterprint at least fires in every engine that matters here.
   useEffect(() => {
-    if (!printing) return
-    const done = () => setPrinting(false)
+    if (!printMode) return
+    const done = () => setPrintMode(null)
     window.addEventListener('afterprint', done)
     return () => window.removeEventListener('afterprint', done)
-  }, [printing])
+  }, [printMode])
 
   // Bands are computed off the COLUMNS, whatever grain produced them — nothing here assumes a
   // count. Team and Section grain usually come out as a single band; job grain on a full line
@@ -1687,6 +1784,19 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             tighten them: an inline style can't be overridden from a stylesheet. Same desktop values. */}
         <div className="lm-head">
           <h1 className="lm-title">Labour Matrix</h1>
+          {/* Beside the title rather than in the filter bar, so the bar's rows don't change. It
+              opens the summary and the colour key where they have always been, under the bar. */}
+          <button
+            type="button"
+            className={infoOpen ? 'lm-info-btn lm-info-btn-on' : 'lm-info-btn'}
+            aria-expanded={infoOpen}
+            aria-controls="lm-info"
+            aria-label={infoOpen ? 'Hide the summary and colour key' : 'Show the summary and colour key'}
+            title={infoOpen ? 'Hide the summary and colour key' : 'Show the summary (models, coverage, total) and the colour key'}
+            onClick={() => setStoredInfoOpen(infoOpen ? '0' : '1')}
+          >
+            i
+          </button>
           <p className="lm-subtitle">
             Every model on a line against every job — Model Total for all of them at once
           </p>
@@ -1945,10 +2055,26 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             style={{ marginLeft: 'auto' }}
             disabled={!ready}
             title={ready ? 'Print the grid — A3 landscape' : 'Select a production line first'}
-            onClick={handlePrint}
+            onClick={() => handlePrint('matrix')}
           >
             Print matrix
           </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={!ready || columns.length === 0}
+            title={!ready ? 'Select a production line first'
+              : exceptions.total === 0 ? 'No exceptions under these filters — every job that applies has a figure'
+                : `Print the ${exceptions.total.toLocaleString('en-AU')} cells that apply with nothing timed, by model then job — A4 portrait`}
+            onClick={() => handlePrint('exceptions')}
+          >
+            Print exceptions
+          </button>
+          {noExceptionsNote && (
+            <span className="lm-no-exc" role="status">
+              No exceptions to print: every job that applies to {visibleProducts.length === 1 ? 'this model' : `these ${visibleProducts.length} models`} has a figure.
+            </span>
+          )}
 
           {loading && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading…</span>}
           {/* Said, but quietly: the grid is still on screen and still correct, it is just about to
@@ -2062,6 +2188,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           <p style={EMPTY}>No jobs match this Show / Team filter.</p>
         ) : (
           <>
+            {/* The summary and the key, behind the (i) beside the title (infoOpen). */}
+            {infoOpen && (
+            <div id="lm-info">
             <div className="lm-summary">
               <span>
                 <strong>{visibleProducts.length}</strong> {visibleProducts.length === 1 ? 'model' : 'models'}
@@ -2093,6 +2222,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 {plural(visibleProducts.length, 'model')} added together
               </span>
             </div>
+            <Legend />
+            </div>
+            )}
 
             {/* Said out loud, and naming the models: the alternative is a grid that quietly
                 contains rows the schedule filter says shouldn't be there, which reads as the
@@ -2105,8 +2237,6 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 {scheduleOverrides.map((p) => p.model).join(', ')}.
               </p>
             )}
-
-            <Legend />
 
             {/* The scroll container is what makes the sticky cells stick: position: sticky is
                 relative to the nearest scrolling ancestor, so both axes have to scroll HERE and
@@ -2262,7 +2392,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           .rp-doc: that class flattens everything inside it to black on purpose, and the red
           zeros are the point of this sheet. It follows /roadmap instead, which scopes its forced
           black to the prose and lets the chart keep its colour. */}
-      {printing && ready && (
+      {printMode === 'matrix' && ready && (
         <div className="lm-print rp-print-only">
           <div className="lm-print-head">
             <h1 className="lm-print-title">Labour Matrix · {lineName}</h1>
@@ -2462,6 +2592,106 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               </section>
             )
           })}
+        </div>
+      )}
+
+      {/* ── The exceptions sheet ────────────────────────────────────────────────────────
+          A4 portrait (EXCEPTIONS_PAGE_CSS). A list to work down on the floor, so it is an
+          .rp-doc like /model-total's sheets: black on white, structure from report-print.css.
+          One table per model (see below). Nothing is printed when there are no exceptions:
+          handlePrint says so in the bar instead. */}
+      {printMode === 'exceptions' && ready && exceptions.total > 0 && (
+        <div className="rp-print-only rp-doc lm-exc-sheet">
+          <div className="rp-head">
+            <h1 className="rp-title">Labour Matrix exceptions · {lineName}</h1>
+            <p className="rp-meta">
+              <strong>{exceptions.total.toLocaleString('en-AU')}</strong> {exceptions.total === 1 ? 'job applies' : 'jobs apply'} with
+              nothing timed, across <strong>{plural(exceptions.models.length, 'model')}</strong>
+              {exceptions.models.length < visibleProducts.length ? ` (of ${visibleProducts.length} shown)` : ''}: no time
+              of the model’s own and none carried over from the previous model year.
+            </p>
+            <p className="rp-meta">
+              Grain: <strong>{filterPhrase.grain}</strong>
+              {filterPhrase.buildLine && <>{' · Build line: '}<strong>{filterPhrase.buildLine}</strong></>}
+              {' · '}<strong>{filterPhrase.year}</strong> · <strong>{filterPhrase.series}</strong> · <strong>{filterPhrase.team}</strong>
+              {' · Show: '}<strong>{filterPhrase.show}</strong>
+            </p>
+            <p className="rp-meta">
+              Models: <strong>{filterPhrase.models}</strong>
+              {filterPhrase.modelNames && filterPhrase.subset && visibleProducts.length <= 10 ? ` — ${filterPhrase.modelNames}` : ''}
+              {' · Schedule: '}<strong>{filterPhrase.schedule}</strong>
+            </p>
+            {scheduleOverrides.length > 0 && (
+              <p className="rp-meta">
+                Included despite having no build booked, because {scheduleOverrides.length === 1 ? 'it was' : 'they were'} picked
+                by name: <strong>{scheduleOverrides.map((p) => p.model).join(', ')}</strong>.
+              </p>
+            )}
+            <p className="rp-meta">
+              Models in order of first online date, soonest first; models with no van scheduled come last.
+              {printedAt ? ` Printed ${printedAt}.` : ''}
+            </p>
+          </div>
+
+          {/* ONE TABLE PER MODEL: its thead holds the model line and the column headings, so in
+              Chromium a model that runs onto a second sheet starts it with its own name again.
+              (Safari never repeats a thead on paper; there the first sheet of each model still
+              opens with both.) */}
+          {exceptions.models.map((m) => (
+            <table key={m.product.id} className="rp-table lm-exc-table">
+              <colgroup>
+                <col className="lm-exc-col-job" />
+                <col className="lm-exc-col-section" />
+                <col className="lm-exc-col-team" />
+                <col className="lm-exc-col-ops" />
+              </colgroup>
+              <thead>
+                <tr className="lm-exc-model-row">
+                  <td colSpan={3} className="lm-exc-model">
+                    {m.product.model}
+                    <span className="lm-exc-sched">
+                      {m.schedule
+                        ? ` · ${plural(m.schedule.futureBuilds, 'van')} scheduled · first online ${fmtScheduleDate(m.schedule.nextOnLine)}`
+                        : ' · no vans scheduled'}
+                    </span>
+                  </td>
+                  <td className="rp-num lm-exc-model">{plural(m.count, 'job')}</td>
+                </tr>
+                <tr>
+                  <th>Job</th>
+                  <th>Section</th>
+                  <th>Team</th>
+                  <th className="rp-num">Operations</th>
+                </tr>
+              </thead>
+              <tbody>
+                {m.groups.map((g) => (
+                  <Fragment key={g.key}>
+                    {g.label && (
+                      <tr className="rp-subhead">
+                        <td colSpan={4} className="lm-exc-sub">{filterPhrase.grainNoun}: {g.label}</td>
+                      </tr>
+                    )}
+                    {g.jobs.map((e) => (
+                      <tr key={e.job.id}>
+                        <td>{e.job.name}</td>
+                        <td>{e.section}</td>
+                        <td>{e.team}</td>
+                        <td className="rp-num">{e.operations}</td>
+                      </tr>
+                    ))}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          ))}
+
+          <p className="rp-foot">
+            {lineName} · an exception is a job that applies to the model (at least one of its operations
+            is linked to it) with no current time on any of its operations, the model’s own or carried
+            over. Operations is how many of the job’s operations apply to the model. Vans scheduled
+            counts builds booked on line from {fmtScheduleDate(todayIsoDate())}.
+          </p>
         </div>
       )}
     </main>

@@ -265,8 +265,14 @@ export default function InformationClient() {
             tells you where to send someone with a stopwatch.
           </p>
           <p>
+            <strong>Print exceptions</strong> turns those red cells into a list to work down: every job that
+            applies to a model with no time at all, its own or carried over, under the filters you have set.
+            It is grouped by model, soonest first online at the top, with each model’s vans scheduled.
+          </p>
+          <p>
             The total on this screen adds every model on the grid together, so it’s labour across the whole
-            range, not the labour on one van.
+            range, not the labour on one van. It sits with the coverage figure and the colour key behind the
+            <strong> (i)</strong> beside the title.
           </p>
 
           <h3>Structure Review</h3>

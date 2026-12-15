@@ -3087,6 +3087,22 @@ body {
 .lm-subtitle { font-size: 13px; color: var(--text-muted); margin-top: 4px; }
 .lm-bar { padding: 14px 20px; margin-bottom: 16px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
 
+/* The (i) beside the title: opens the summary and the colour key under the filter bar. */
+.lm-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+.lm-subtitle { flex-basis: 100%; }
+.lm-info-btn {
+  width: 24px; height: 24px; border-radius: 50%; flex: none;
+  border: 1.5px solid var(--border); background: var(--surface); color: var(--text-muted);
+  font: italic 700 13px/1 Georgia, 'Times New Roman', serif; cursor: pointer; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.lm-info-btn:hover { border-color: var(--blue); color: var(--blue); }
+.lm-info-btn-on { background: var(--blue); border-color: var(--blue); color: #fff; }
+.lm-info-btn-on:hover { color: #fff; }
+.lm-info-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+/* Print exceptions with nothing to print: said beside the button, not printed. */
+.lm-no-exc { font-size: 12px; color: var(--text-muted); }
+
 .lm-summary {
   display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline;
   font-size: 12.5px; color: var(--text-muted); margin-bottom: 10px;
@@ -3131,9 +3147,9 @@ body {
      - The type / series headings are a little shorter (they stick under the job headings).
    Row height and control sizes are unchanged: both are touch targets. */
 @media screen and (max-width: 1366px) {
-  .lm-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 10px; }
+  .lm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin-bottom: 10px; }
   .lm-title { font-size: 20px; }
-  .lm-subtitle { margin-top: 0; font-size: 12.5px; }
+  .lm-subtitle { margin-top: 0; font-size: 12.5px; flex-basis: auto; }
   .lm-bar { padding: 8px 12px; gap: 8px; margin-bottom: 10px; }
   .lm-summary { gap: 4px 14px; margin-bottom: 6px; }
   .lm-legend { gap: 6px 16px; margin-bottom: 8px; }
@@ -3422,6 +3438,26 @@ body {
   text-decoration-thickness: 1.5px;
   text-decoration-color: var(--amber);
   text-underline-offset: 2px;
+}
+
+/* ── Print: the exceptions list (A4 portrait) ──────────────────────────────────────────
+   Everything structural comes from app/report-print.css (.rp-doc, .rp-table, .rp-group,
+   .rp-subhead, .rp-foot). Only the column widths and the model line are particular to it. */
+@media print {
+  .lm-exc-col-job { width: 38%; }
+  .lm-exc-col-section { width: 32%; }
+  .lm-exc-col-team { width: 18%; }
+  .lm-exc-col-ops { width: 12%; }
+  /* A model is a table; each after the first opens with a gap and a heavier rule. */
+  .lm-exc-table + .lm-exc-table { margin-top: 14px; }
+  .lm-exc-table td.lm-exc-model {
+    font-size: 9.5pt; font-weight: 700; padding: 0 8px 4px 0;
+    border-bottom: 0.75pt solid #444;
+  }
+  .lm-exc-table td.rp-num.lm-exc-model { padding-right: 0; }
+  .lm-exc-sched { font-weight: 400; }
+  .lm-exc-table td.lm-exc-sub { font-style: italic; font-weight: 700; padding-top: 5px; }
+  .lm-exc-table tbody > tr:not(.rp-subhead) > td:first-child { padding-left: 8px; }
 }
 
 /* ── Print: the A3 matrix ────────────────────────────────────────────────────────────────

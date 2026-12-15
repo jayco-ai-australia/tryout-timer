@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tryout-timer-v9'
+const CACHE_NAME = 'tryout-timer-v10'
 const OFFLINE_URL = '/offline.html'
 
 const PRECACHE = [

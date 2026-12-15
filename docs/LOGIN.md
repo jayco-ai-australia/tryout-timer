@@ -92,6 +92,13 @@ Password sign-in, sign-up, forgot/reset password, the Add user password, and `/a
 
 ## Changelog
 
+### 0.2.7 (Labour Matrix: Print exceptions; summary and colour key behind the (i))
+- **Labour Matrix** has a **Print exceptions** button beside Print matrix. It prints, on A4 portrait, every job that applies to a model with no time at all (none of the model's own and none carried over): the red cells, as a list to work down. One table per model, models in order of first online date (soonest first, models with no van scheduled last), each with its vans scheduled and first online date. It follows the filters on screen (line, build line, model year, series, team, Show, Future builds only, picked models).
+- Exceptions are always counted per job, whatever the grain. At Section or Team grain the list is grouped under each section or team; the count does not change.
+- With no exceptions under the filters, the button says so beside it instead of printing an empty sheet.
+- The summary line (models, coverage, total) and the colour key now sit behind an **(i)** beside the title, closed by default, so the grid starts higher (on an iPad, Caravan line: 7 rows on load in landscape instead of 5, 17 in portrait instead of 12). The browser remembers whether it is open.
+- Information page updated. Service worker cache bumped to `tryout-timer-v10`. No SQL, no new environment variables. Deploy: `scripts/build-and-swap.sh` in `~/Projects/tryout-timer`. Rollback: put `main` back to `f438b65` (0.2.6) and run `scripts/build-and-swap.sh`.
+
 ### 0.2.6 (Model Total: no Unlink on a carried-over row)
 - On **Model Total**, a row marked "carried over from X" no longer has the Unlink (X) button. Its figure is the previous model's record, not this model's, so there is nothing of this model's to remove from that row. Hovering over the row's actions explains this and points to the **Labour Matrix** cell drawer or **Setup** for saying the work isn't done on the model. Add Time is unchanged. Rows with the model's own times, untimed rows and the job-level Unlink are unchanged.
 - Labour Matrix colours are unchanged on purpose: a summed cell still shows its weakest part (an own estimate outranks a carried figure).
