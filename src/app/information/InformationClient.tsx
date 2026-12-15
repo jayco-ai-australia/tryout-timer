@@ -267,7 +267,10 @@ export default function InformationClient() {
           <p>
             <strong>Print exceptions</strong> turns those red cells into a list to work down: every job that
             applies to a model with no time at all, its own or carried over, under the filters you have set.
-            It is grouped by model, soonest first online at the top, with each model’s vans scheduled.
+            Beside the button, choose <strong>by job</strong> (each job once, with the models it isn’t timed
+            on: the short sheet) or <strong>by model</strong> (a table for each model, soonest first online at
+            the top). The sheet says in a box under its title which Show setting it was printed with: under
+            All it holds pre-assembly jobs too, and says how many.
           </p>
           <p>
             The total on this screen adds every model on the grid together, so it’s labour across the whole

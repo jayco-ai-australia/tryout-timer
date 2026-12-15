@@ -93,7 +93,9 @@ Password sign-in, sign-up, forgot/reset password, the Add user password, and `/a
 ## Changelog
 
 ### 0.2.7 (Labour Matrix: Print exceptions; summary and colour key behind the (i))
-- **Labour Matrix** has a **Print exceptions** button beside Print matrix. It prints, on A4 portrait, every job that applies to a model with no time at all (none of the model's own and none carried over): the red cells, as a list to work down. One table per model, models in order of first online date (soonest first, models with no van scheduled last), each with its vans scheduled and first online date. It follows the filters on screen (line, build line, model year, series, team, Show, Future builds only, picked models).
+- **Labour Matrix** has a **Print exceptions** button beside Print matrix. It prints, on A4 portrait, every job that applies to a model with no time at all (none of the model's own and none carried over): the red cells, as a list to work down. It follows the filters on screen (line, build line, model year, series, team, Show, Future builds only, picked models).
+- Beside the button, **by job** (the default) lists each job once with the models it isn't timed on ("All 12 models", "All but …" or the names), then a key giving each model's vans scheduled and first online date. **By model** gives each model its own table, soonest first online. The choice is remembered.
+- The sheet states the **Show** setting in its title and in a box under it. Under All it says how many of the exceptions are line labour and how many pre-assembly, so a sheet can't pass for one half or for the whole picture.
 - Exceptions are always counted per job, whatever the grain. At Section or Team grain the list is grouped under each section or team; the count does not change.
 - With no exceptions under the filters, the button says so beside it instead of printing an empty sheet.
 - The summary line (models, coverage, total) and the colour key now sit behind an **(i)** beside the title, closed by default, so the grid starts higher (on an iPad, Caravan line: 7 rows on load in landscape instead of 5, 17 in portrait instead of 12). The browser remembers whether it is open.

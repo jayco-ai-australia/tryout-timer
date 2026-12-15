@@ -219,6 +219,17 @@ interface ExceptionJob { job: JobRow; section: string; team: string; operations:
 interface ExceptionGroup { key: string; label: string; jobs: ExceptionJob[] }
 interface ExceptionModel { product: Product; schedule: FutureBuildSummary | undefined; groups: ExceptionGroup[]; count: number }
 
+/**
+ * The same exceptions, job first: each job once, with the models it is an exception on (in the
+ * sheet's model order, soonest first online). A job untimed across the whole range is one row
+ * instead of one row per model, which is what makes this the short sheet.
+ */
+interface ExceptionJobRow { job: JobRow; section: string; team: string; models: Product[] }
+interface ExceptionJobGroup { key: string; label: string; rows: ExceptionJobRow[] }
+
+/** How the exceptions sheet is laid out. Job first is the default: the short sheet. */
+type ExceptionsBy = 'job' | 'model'
+
 // groupProducts — the type → series row grouping — lives in lib/productGroups so /estimate's
 // model columns break the range the same way these rows do.
 
@@ -447,6 +458,10 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * the grid starts higher on a tablet. Persisted as '1' / '0' like Future builds only. */
   const [storedInfoOpen, setStoredInfoOpen] = usePersistedFilter('labourMatrix.infoOpen', '0')
   const infoOpen = storedInfoOpen === '1'
+
+  /** Print exceptions: by job (default) or by model. Persisted; anything else reads as job. */
+  const [storedExceptionsBy, setExceptionsBy] = usePersistedFilter('labourMatrix.exceptionsBy', 'job')
+  const exceptionsBy: ExceptionsBy = storedExceptionsBy === 'model' ? 'model' : 'job'
 
   const [source, setSource] = useState<MatrixSource>(EMPTY_SOURCE)
 
@@ -1625,8 +1640,43 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       if (a.schedule || b.schedule) return a.schedule ? -1 : 1
       return a.product.model.localeCompare(b.product.model)
     })
-    return { models, total }
-  }, [visibleProducts, columns, cells, grain, source.jobs, source.teams, source.futureByProductId, hierarchy])
+
+    // Job first: the same pairs, walked by column then job, each job listing its models in the
+    // order above. Grouped by the grain's column exactly as the by-model sheet is.
+    const modelsByJob = new Map<string, Product[]>()
+    for (const m of models) {
+      for (const g of m.groups) for (const e of g.jobs) {
+        const list = modelsByJob.get(e.job.id)
+        if (list) list.push(m.product)
+        else modelsByJob.set(e.job.id, [m.product])
+      }
+    }
+    const jobGroups: ExceptionJobGroup[] = []
+    let jobCount = 0
+    let preAssembly = 0
+    for (const col of columns) {
+      const rows: ExceptionJobRow[] = []
+      for (const jobId of col.jobIds) {
+        const ms = modelsByJob.get(jobId)
+        const job = jobById.get(jobId)
+        if (!ms || !job) continue
+        const section = hierarchy.sectionOf.get(jobId) ?? null
+        rows.push({ job, section: section?.name ?? 'No section', team: teamName(section?.team_id), models: ms })
+        if (lineSplit?.isPreAssembly(job.production_line_id)) preAssembly += ms.length
+      }
+      if (rows.length === 0) continue
+      jobCount += rows.length
+      if (grain === 'job') {
+        const last = jobGroups[jobGroups.length - 1]
+        if (last) last.rows.push(...rows)
+        else jobGroups.push({ key: 'jobs', label: '', rows })
+      } else {
+        jobGroups.push({ key: col.key, label: col.label, rows })
+      }
+    }
+    return { models, total, jobGroups, jobCount, preAssembly }
+  }, [visibleProducts, columns, cells, grain, source.jobs, source.teams, source.futureByProductId, hierarchy, lineSplit])
+
 
   /** The same rows, under type and series headings — display only; see groupProducts. */
   const productGroups = useMemo(() => groupProducts(visibleProducts), [visibleProducts])
@@ -1726,6 +1776,21 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       grainNoun: grainMeta.noun.charAt(0).toUpperCase() + grainMeta.noun.slice(1),
     }
   }, [labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, activeYear, modelCandidates, visibleProducts, futureOnly, grain])
+
+  /**
+   * What the Show setting means for THIS sheet, in a sentence printed in a box under the title.
+   * Show decides whether pre-assembly jobs are on the sheet at all, and a list read away from the
+   * screen must not pass for the whole picture when it is half of it, or for one half when it is
+   * both. Under All it also says how the count splits, so the reader can see what pre-assembly
+   * adds.
+   */
+  const exceptionsShowNote = useMemo(() => {
+    if (labourSource === 'line') return 'Line labour only. Pre-assembly jobs are left off this sheet.'
+    if (labourSource === 'pre') return `${filterPhrase.show}. Line labour is left off this sheet.`
+    const pre = exceptions.preAssembly
+    const line = exceptions.total - pre
+    return `All labour: line labour and pre-assembly together. Of these exceptions ${line.toLocaleString('en-AU')} are line labour and ${pre.toLocaleString('en-AU')} pre-assembly. Set Show to Line labour or Pre-assembly to print one of them.`
+  }, [labourSource, filterPhrase.show, exceptions])
 
   const lineName = lines.find((l) => l.id === lineId)?.name ?? 'No production line'
 
@@ -2065,11 +2130,24 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             disabled={!ready || columns.length === 0}
             title={!ready ? 'Select a production line first'
               : exceptions.total === 0 ? 'No exceptions under these filters — every job that applies has a figure'
-                : `Print the ${exceptions.total.toLocaleString('en-AU')} cells that apply with nothing timed, by model then job — A4 portrait`}
+                : exceptionsBy === 'job'
+                  ? `Print the ${exceptions.total.toLocaleString('en-AU')} cells that apply with nothing timed: each job once, with the models it isn't timed on — A4 portrait`
+                  : `Print the ${exceptions.total.toLocaleString('en-AU')} cells that apply with nothing timed: one table per model — A4 portrait`}
             onClick={() => handlePrint('exceptions')}
           >
             Print exceptions
           </button>
+          <select
+            style={SEL}
+            value={exceptionsBy}
+            aria-label="Group the exceptions print"
+            title="By job lists each job once with the models it isn't timed on (the short sheet). By model gives each model its own table."
+            disabled={!ready || columns.length === 0}
+            onChange={(e) => setExceptionsBy(e.target.value)}
+          >
+            <option value="job">by job</option>
+            <option value="model">by model</option>
+          </select>
           {noExceptionsNote && (
             <span className="lm-no-exc" role="status">
               No exceptions to print: every job that applies to {visibleProducts.length === 1 ? 'this model' : `these ${visibleProducts.length} models`} has a figure.
@@ -2598,17 +2676,23 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       {/* ── The exceptions sheet ────────────────────────────────────────────────────────
           A4 portrait (EXCEPTIONS_PAGE_CSS). A list to work down on the floor, so it is an
           .rp-doc like /model-total's sheets: black on white, structure from report-print.css.
-          One table per model (see below). Nothing is printed when there are no exceptions:
-          handlePrint says so in the bar instead. */}
+          By job (default): each job once with the models it isn't timed on, then a key to the
+          models. By model: one table per model. Nothing is printed when there are no
+          exceptions: handlePrint says so in the bar instead. */}
       {printMode === 'exceptions' && ready && exceptions.total > 0 && (
         <div className="rp-print-only rp-doc lm-exc-sheet">
           <div className="rp-head">
-            <h1 className="rp-title">Labour Matrix exceptions · {lineName}</h1>
+            <h1 className="rp-title">Labour Matrix exceptions · {lineName} · {filterPhrase.show}</h1>
+            {/* Show, said first and boxed: it decides whether pre-assembly is on the sheet at all. */}
+            <p className="rp-meta lm-exc-show">Show: <strong>{exceptionsShowNote}</strong></p>
             <p className="rp-meta">
-              <strong>{exceptions.total.toLocaleString('en-AU')}</strong> {exceptions.total === 1 ? 'job applies' : 'jobs apply'} with
-              nothing timed, across <strong>{plural(exceptions.models.length, 'model')}</strong>
-              {exceptions.models.length < visibleProducts.length ? ` (of ${visibleProducts.length} shown)` : ''}: no time
-              of the model’s own and none carried over from the previous model year.
+              <strong>{plural(exceptions.total, 'exception')}</strong>
+              {exceptionsBy === 'job'
+                ? <>: <strong>{plural(exceptions.jobCount, 'job')}</strong> with nothing timed on one or more of </>
+                : <> (a job that applies with nothing timed) across </>}
+              <strong>{plural(exceptions.models.length, 'model')}</strong>
+              {exceptions.models.length < visibleProducts.length ? ` (of ${visibleProducts.length} shown)` : ''}. Nothing timed
+              means no time of the model’s own and none carried over from the previous model year.
             </p>
             <p className="rp-meta">
               Grain: <strong>{filterPhrase.grain}</strong>
@@ -2628,16 +2712,95 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               </p>
             )}
             <p className="rp-meta">
-              Models in order of first online date, soonest first; models with no van scheduled come last.
+              {exceptionsBy === 'job'
+                ? 'Grouped by job, in production order. Models are listed soonest first online; the key at the end gives each one’s vans and date.'
+                : 'One table per model, in order of first online date, soonest first; models with no van scheduled come last.'}
               {printedAt ? ` Printed ${printedAt}.` : ''}
             </p>
           </div>
+
+          {/* BY JOB: one table, a row per job. The model list is the point of the row, so it gets
+              the widest column. "All N models" and "All but …" keep a job untimed across most of
+              the range to one line instead of a paragraph of model names. */}
+          {exceptionsBy === 'job' && (
+            <>
+              <table className="rp-table lm-exc-table lm-exc-byjob">
+                <colgroup>
+                  <col className="lm-exc-col-jjob" />
+                  <col className="lm-exc-col-jsection" />
+                  <col className="lm-exc-col-jcount" />
+                  <col className="lm-exc-col-jmodels" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Job</th>
+                    <th>Section · Team</th>
+                    <th className="rp-num">Models</th>
+                    <th>Not timed on</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {exceptions.jobGroups.map((g) => (
+                    <Fragment key={g.key}>
+                      {g.label && (
+                        <tr className="rp-subhead">
+                          <td colSpan={4} className="lm-exc-sub">{filterPhrase.grainNoun}: {g.label}</td>
+                        </tr>
+                      )}
+                      {g.rows.map((r) => {
+                        const all = exceptions.models.length
+                        const n = r.models.length
+                        // Each name kept whole: a model name broken at its hyphen reads as two models.
+                        const list = (ps: Product[]) => ps.map((p, i) => (
+                          <Fragment key={p.id}>{i > 0 && ', '}<span className="lm-exc-name">{p.model}</span></Fragment>
+                        ))
+                        const names = n === all ? `All ${all} models`
+                          : n > all / 2
+                            ? <>All but {list(exceptions.models.filter((m) => !r.models.includes(m.product)).map((m) => m.product))}</>
+                            : list(r.models)
+                        return (
+                          <tr key={r.job.id}>
+                            <td>{r.job.name}</td>
+                            <td>{r.section} · {r.team}</td>
+                            <td className="rp-num">{n}</td>
+                            <td className="lm-exc-models">{names}</td>
+                          </tr>
+                        )
+                      })}
+                    </Fragment>
+                  ))}
+                </tbody>
+              </table>
+
+              {/* The key: what the by-model sheet said in each model's heading. */}
+              <table className="rp-table lm-exc-table lm-exc-key">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th className="rp-num">Vans scheduled</th>
+                    <th className="rp-num">First online</th>
+                    <th className="rp-num">Jobs not timed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {exceptions.models.map((m) => (
+                    <tr key={m.product.id}>
+                      <td>{m.product.model}</td>
+                      <td className="rp-num">{m.schedule ? m.schedule.futureBuilds : '—'}</td>
+                      <td className="rp-num">{m.schedule ? fmtScheduleDate(m.schedule.nextOnLine) : 'none booked'}</td>
+                      <td className="rp-num">{m.count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
 
           {/* ONE TABLE PER MODEL: its thead holds the model line and the column headings, so in
               Chromium a model that runs onto a second sheet starts it with its own name again.
               (Safari never repeats a thead on paper; there the first sheet of each model still
               opens with both.) */}
-          {exceptions.models.map((m) => (
+          {exceptionsBy === 'model' && exceptions.models.map((m) => (
             <table key={m.product.id} className="rp-table lm-exc-table">
               <colgroup>
                 <col className="lm-exc-col-job" />
@@ -2689,7 +2852,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           <p className="rp-foot">
             {lineName} · an exception is a job that applies to the model (at least one of its operations
             is linked to it) with no current time on any of its operations, the model’s own or carried
-            over. Operations is how many of the job’s operations apply to the model. Vans scheduled
+            over.{exceptionsBy === 'job'
+              ? ' “All but” names the models on this sheet where the job is timed. Models counts the models it isn’t timed on.'
+              : ' Operations is how many of the job’s operations apply to the model.'} Vans scheduled
             counts builds booked on line from {fmtScheduleDate(todayIsoDate())}.
           </p>
         </div>
