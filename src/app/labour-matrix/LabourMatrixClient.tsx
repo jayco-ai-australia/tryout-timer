@@ -2853,7 +2853,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             {lineName} · an exception is a job that applies to the model (at least one of its operations
             is linked to it) with no current time on any of its operations, the model’s own or carried
             over.{exceptionsBy === 'job'
-              ? ' “All but” names the models on this sheet where the job is timed. Models counts the models it isn’t timed on.'
+              ? ' “All but” names the other models on this sheet: the job is timed on them or doesn’t apply. Models counts the models it isn’t timed on.'
               : ' Operations is how many of the job’s operations apply to the model.'} Vans scheduled
             counts builds booked on line from {fmtScheduleDate(todayIsoDate())}.
           </p>
