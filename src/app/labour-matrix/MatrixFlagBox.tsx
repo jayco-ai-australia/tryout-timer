@@ -17,7 +17,7 @@ export function fmtFlagWhen(iso: string): string {
  * through lib/matrixFlags; the database stamps who and when and decides who may (migration 013).
  */
 export default function MatrixFlagBox({
-  supabase, userId, role, jobId, productId, model, flagsState, flag, retimedAt, onChanged,
+  supabase, userId, role, jobId, productId, model, flagsState, flag, retimedAt, wholeJobOf = null, onChanged,
 }: {
   supabase: SupabaseClient
   userId: string
@@ -29,6 +29,8 @@ export default function MatrixFlagBox({
   flag: MatrixFlag | null
   /** When a figure in this cell was last recorded, if that was after the flag was set. */
   retimedAt: string | null
+  /** Opened from an operation cell: the job's name, since the flag covers the whole job. */
+  wholeJobOf?: string | null
   /** Re-read the flags. */
   onChanged: () => void
 }) {
@@ -41,7 +43,7 @@ export default function MatrixFlagBox({
 
   if (!flagsState) return null
   if (flagsState.status === 'missing') {
-    return <p className="lm-flag-off">Flags are not switched on yet: migration 013 has not been run.</p>
+    return <p className="lm-flag-off" title="Database migration 013 has not been run yet.">Flags are not available yet. Ask ICT to switch them on.</p>
   }
   if (flagsState.status === 'error') {
     return <p className="lm-flag-off">Could not read the flags: {flagsState.message}</p>
@@ -72,7 +74,7 @@ export default function MatrixFlagBox({
     return (
       <div className="lm-flag-box" role="note" aria-label="Flagged">
         <div className="lm-flag-box-head">
-          <span className="lm-flag-box-title"><span className="lm-flag-mark" aria-hidden /> Flagged</span>
+          <span className="lm-flag-box-title"><span className="lm-flag-mark" aria-hidden /> {wholeJobOf ? `Flagged: the whole of ${wholeJobOf}` : 'Flagged'}</span>
           {mayClear && (
             <button type="button" className="btn-ghost" style={{ fontSize: 12 }} disabled={busy} onClick={clear}
               title="Mark this as dealt with. The flag is kept as history.">
@@ -85,7 +87,7 @@ export default function MatrixFlagBox({
           {flag.flagged_by_name ?? 'Someone no longer in the app'}, {fmtFlagWhen(flag.flagged_at)}
         </p>
         {retimedAt && (
-          <p className="lm-flag-retimed">Re-timed since it was flagged ({fmtFlagWhen(retimedAt)}). Check it, then clear the flag.</p>
+          <p className="lm-flag-retimed">A new time was recorded since it was flagged ({fmtFlagWhen(retimedAt)}). Check it, then clear the flag.</p>
         )}
         {!mayClear && canSetFlag(role) && (
           <p className="lm-flag-meta">Only the person who set it, or a manager or admin, can clear it.</p>
@@ -100,15 +102,17 @@ export default function MatrixFlagBox({
     return (
       <div>
         <button type="button" className="lm-models-action" onClick={() => setWriting(true)}
-          title={`Mark this cell to come back to, with a note. Everyone who can see the matrix sees it.`}>
-          Flag this cell
+          title={wholeJobOf
+            ? `A flag covers the whole job (${wholeJobOf}) for this model, not one operation. Everyone who can see the matrix sees it.`
+            : 'Mark this cell to come back to, with a note. Everyone who can see the matrix sees it.'}>
+          {wholeJobOf ? `Flag ${wholeJobOf} for this model` : 'Flag this cell'}
         </button>
       </div>
     )
   }
   return (
     <div className="lm-flag-box lm-flag-box-new">
-      <label className="lm-flag-box-title" htmlFor="lm-flag-note"><span className="lm-flag-mark" aria-hidden /> Flag this cell for {model}</label>
+      <label className="lm-flag-box-title" htmlFor="lm-flag-note"><span className="lm-flag-mark" aria-hidden /> {wholeJobOf ? `Flag the whole of ${wholeJobOf} for ${model}` : `Flag this cell for ${model}`}</label>
       <textarea
         id="lm-flag-note" className="input lm-flag-input" rows={3} maxLength={FLAG_NOTE_MAX} autoFocus
         placeholder="What needs looking at? For example: time looks too low, or this should apply."

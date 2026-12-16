@@ -94,7 +94,7 @@ export async function setFlag(
   })
   if (!error) return { error: null }
   if (error.code === '23505') return { error: 'This cell already has a flag: someone set one a moment ago. It is shown now.' }
-  if (isMissingTableError(error)) return { error: 'Flags are not switched on yet: migration 013 has not been run.' }
+  if (isMissingTableError(error)) return { error: 'Flags are not available yet. Ask ICT to switch them on (database migration 013).' }
   return { error: error.message || 'Could not set the flag.' }
 }
 

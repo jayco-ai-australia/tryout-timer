@@ -33,6 +33,8 @@
 --      browser cannot name someone else or back-date a flag. The SQL editor (postgres) and the server
 --      key (service_role) are not stamped. That is also how ON DELETE SET NULL gets through when a
 --      person is deleted: it runs as the table owner, not as the person deleting.
+--      A future SECURITY DEFINER function owned by postgres that writes this table would also skip
+--      the stamp, so it must set flagged_by / flagged_at (and the cleared_* columns) itself.
 --
 -- Changes nothing else: no figure, link, time or profile.
 -- Before running: 013_precheck.sql (read only). To undo: 013_matrix_flags_rollback.sql.
@@ -158,6 +160,10 @@ begin
   return new;
 end;
 $$;
+
+-- A trigger function cannot be called directly, but keep it off the API's list all the same.
+revoke all on function public.jmotion_stamp_matrix_flag() from public;
+revoke all on function public.jmotion_stamp_matrix_flag() from anon, authenticated;
 
 drop trigger if exists jmotion_stamp_matrix_flag on public.matrix_flags;
 create trigger jmotion_stamp_matrix_flag

@@ -270,8 +270,10 @@ export default function InformationClient() {
             <strong>Flags.</strong> To mark a cell to come back to, open it and choose <em>Flag this cell</em>, with a
             short note saying what’s wrong: a time, whether the job applies, anything. A flagged cell has a magenta
             mark in its corner; hover over it to read the note. Everyone who can see the matrix sees it. The person who
-            set it, or a manager or admin, clears it from the same place once it’s dealt with. If the cell has been
-            re-timed since, the flag says so, but it stays until someone clears it. A flagged cell always opens the
+            set it, or a manager or admin, clears it from the same place once it’s dealt with. If a new time has been
+            recorded in the cell since, the flag says so (a correction to an existing time doesn’t count), but
+            it stays until someone clears it. At Operation grain a flag covers the whole job, and every
+            operation of a flagged job carries its mark. A flagged cell always opens the
             cell, even a red 0.0. On the printed matrix a flag is the same mark plus “!”.
           </p>
           <p>

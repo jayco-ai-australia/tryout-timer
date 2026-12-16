@@ -1621,17 +1621,19 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   }, [openFlags, source.operations, source.carried, source.stats, timeCreatedAt])
 
   /** What a cell's flag marker says, at whatever grain: the flag itself on a job cell, a count of
-   * flagged jobs on a section or team cell. Operation cells carry none yet (no operation flags). */
+   * flagged jobs on a section or team cell. Flags sit on the job (no operation flags yet), so at
+   * Operation grain every operation cell of a flagged job carries the JOB's flag, and says so. */
   const flagMarkFor = useCallback((col: MatrixColumn, productId: string): CellFlag | null => {
-    if (grain === 'operation') return null
-    if (grain === 'job') {
-      const f = openFlags.get(flagCellKey(col.key, productId))
-      if (!f) return null
-      const re = retimedSince(col.key, productId)
+    if (grain === 'job' || grain === 'operation') {
+      const jobId = grain === 'job' ? col.key : col.jobIds[0]
+      const f = jobId ? openFlags.get(flagCellKey(jobId, productId)) : undefined
+      if (!f || !jobId) return null
+      const re = retimedSince(jobId, productId)
       return {
         count: 1,
-        text: `Flagged by ${f.flagged_by_name ?? 'someone no longer in the app'}, ${fmtFlagWhen(f.flagged_at)}: ${f.note}`
-          + (re ? ` · re-timed since (${fmtFlagWhen(re)})` : ''),
+        text: (grain === 'operation' ? `The whole job ${col.parent?.label ?? ''} is flagged. ` : '')
+          + `Flagged by ${f.flagged_by_name ?? 'someone no longer in the app'}, ${fmtFlagWhen(f.flagged_at)}: ${f.note}`
+          + (re ? ` · new time recorded since (${fmtFlagWhen(re)})` : ''),
       }
     }
     let count = 0
@@ -2738,6 +2740,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           columnLabel={targetColumn.label}
           jobs={targetJobs}
           isJobGrain={grain === 'job' || grain === 'operation'}
+          flagWholeJobOf={grain === 'operation' ? targetColumn.parent?.label ?? 'this job' : null}
           cellFor={cellFor}
           linkedOperationIds={targetLinkedOperationIds}
           minutesFor={targetMinutesFor}

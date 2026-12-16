@@ -66,7 +66,7 @@ export interface DrawerJob {
 }
 
 export default function MatrixCellDrawer({
-  supabase, userId, role, product, grainLabel, columnLabel, jobs, isJobGrain,
+  supabase, userId, role, product, grainLabel, columnLabel, jobs, isJobGrain, flagWholeJobOf = null,
   cellFor, linkedOperationIds, minutesFor, carriedFor, jobLinkCountsFor, lineId, teamIdOf,
   flagsState, flagFor, retimedFor, onFlagsChanged,
   onChanged, onClose,
@@ -85,6 +85,9 @@ export default function MatrixCellDrawer({
    * this drawer can never act on a job the grid was hiding. */
   jobs: DrawerJob[]
   isJobGrain: boolean
+  /** At Operation grain: the job's name. A flag sits on the whole job × model, and the flag box
+   * says so rather than letting it read as a flag on this one operation. */
+  flagWholeJobOf?: string | null
   cellFor: (jobId: string) => CellFacts | undefined
   /** Operation ids linked to THIS model (model_operations). The applies-list, as the matrix read
    * it. */
@@ -398,6 +401,7 @@ export default function MatrixCellDrawer({
                 flagsState={flagsState}
                 flag={flagFor(focusedJob.id)}
                 retimedAt={retimedFor(focusedJob.id)}
+                wholeJobOf={flagWholeJobOf}
                 onChanged={onFlagsChanged}
               />
 
