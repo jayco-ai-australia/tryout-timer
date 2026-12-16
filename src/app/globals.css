@@ -44,6 +44,10 @@ table { text-indent: 0; border-color: inherit; border-collapse: collapse; }
   --amber:      #d97706;
   --amber-bg:   #fffbeb;
   --red:        #dc2626;
+  /* Labour Matrix flags (013): magenta, the one hue no cell state already uses (red 0.0, green
+     timed, orange estimated, blue carried and the hover outline). */
+  --flag:       #c026d3;
+  --flag-bg:    #fdf4ff;
   --red-bg:     #fef2f2;
   /* Where a figure CAME FROM, as a cell background — /labour-matrix and /estimate. Light enough
      that every text colour the Matrix already uses (--text, --green-deep, and --red on an untimed
@@ -3129,6 +3133,37 @@ body {
   border: 1px solid var(--border); border-radius: 3px; padding: 1px 6px; background: var(--surface);
 }
 
+/* ── Flags (migration 013) ──────────────────────────────────────────────────────────────
+   A magenta triangle in the cell's top-right corner, on top of whatever the cell already shows:
+   it adds to the figure's colour and background, never replaces them. */
+.lm-flagged { position: relative; }
+.lm-flagged::after {
+  content: ''; position: absolute; top: 0; right: 0; width: 0; height: 0;
+  border-top: 10px solid var(--flag); border-left: 10px solid transparent;
+  pointer-events: none;
+}
+/* The same mark, inline: the drawer's Flagged box and its job list. */
+.lm-flag-mark {
+  display: inline-block; width: 0; height: 0; margin-right: 6px; vertical-align: 1px;
+  border-top: 9px solid var(--flag); border-left: 9px solid transparent;
+}
+.lm-flag-box {
+  border: 1.5px solid var(--flag); background: var(--flag-bg); border-radius: 8px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.lm-flag-box-new { background: var(--surface); }
+.lm-flag-box-head, .lm-flag-box-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.lm-flag-box-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--flag); }
+.lm-flag-note { margin: 0; font-size: 13px; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.lm-flag-meta { margin: 0; font-size: 11px; color: var(--text-muted); }
+.lm-flag-retimed {
+  margin: 0; font-size: 12px; color: #92400e; background: var(--amber-bg);
+  border: 1px solid #fde68a; border-radius: 6px; padding: 5px 8px;
+}
+.lm-flag-error { margin: 0; font-size: 12px; color: var(--red); }
+.lm-flag-off { margin: 0; font-size: 12px; color: var(--text-muted); }
+.lm-flag-input { width: 100%; font-size: 13px; resize: vertical; font-family: inherit; }
+
 /* position: sticky resolves against the nearest SCROLLING ancestor, so both axes have to scroll
    here rather than on the window — otherwise the model column scrolls away with the grid. */
 .lm-scroll {
@@ -3526,6 +3561,16 @@ body {
     border-top: 0.5pt solid #bbb; padding-top: 4px;
   }
   .lm-print-key-none { color: #dc2626; font-weight: 700; }
+  /* Flags on paper: the corner mark, kept in colour, plus "!" so it survives a black-and-white
+     printer. */
+  .lm-print .lm-flagged { position: relative; }
+  .lm-print .lm-flagged::after {
+    content: ''; position: absolute; top: 0; right: 0; width: 0; height: 0;
+    border-top: 2.2mm solid #c026d3; border-left: 2.2mm solid transparent;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .lm-flag-bang { color: #a21caf !important; font-weight: 800; margin-left: 0.6mm; }
+  .lm-print-key-flag { color: #a21caf; font-weight: 800; }
   .lm-print-key-partial { text-decoration: underline; }
   .lm-print-key-timed { color: #166534; font-weight: 700; }
 

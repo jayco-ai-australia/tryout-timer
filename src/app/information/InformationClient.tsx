@@ -267,6 +267,14 @@ export default function InformationClient() {
             jobs</em> returns to the grid. A red 0.0 there opens Add Time with that operation already ticked.
           </p>
           <p>
+            <strong>Flags.</strong> To mark a cell to come back to, open it and choose <em>Flag this cell</em>, with a
+            short note saying what’s wrong: a time, whether the job applies, anything. A flagged cell has a magenta
+            mark in its corner; hover over it to read the note. Everyone who can see the matrix sees it. The person who
+            set it, or a manager or admin, clears it from the same place once it’s dealt with. If the cell has been
+            re-timed since, the flag says so, but it stays until someone clears it. A flagged cell always opens the
+            cell, even a red 0.0. On the printed matrix a flag is the same mark plus “!”.
+          </p>
+          <p>
             This is the view for <em>“where are the gaps across the range?”</em> — a column of untimed cells
             tells you where to send someone with a stopwatch.
           </p>

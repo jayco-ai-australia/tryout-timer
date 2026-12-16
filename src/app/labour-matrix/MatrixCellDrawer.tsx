@@ -11,6 +11,8 @@ import { linkOperationsToModels } from '@/lib/modelOperations'
 import { jobCompleteness } from '@/lib/operationTimes'
 import { canWrite } from '@/lib/permissions'
 import { fetchAllRows, type RangeableQuery } from '@/lib/supabaseRead'
+import type { FlagsState, MatrixFlag } from '@/lib/matrixFlags'
+import MatrixFlagBox from './MatrixFlagBox'
 import type { Operation, Product, UserRole } from '@/lib/types'
 
 /**
@@ -66,6 +68,7 @@ export interface DrawerJob {
 export default function MatrixCellDrawer({
   supabase, userId, role, product, grainLabel, columnLabel, jobs, isJobGrain,
   cellFor, linkedOperationIds, minutesFor, carriedFor, jobLinkCountsFor, lineId, teamIdOf,
+  flagsState, flagFor, retimedFor, onFlagsChanged,
   onChanged, onClose,
 }: {
   supabase: SupabaseClient
@@ -99,6 +102,14 @@ export default function MatrixCellDrawer({
   jobLinkCountsFor: (jobId: string) => Map<string, number>
   lineId: string
   teamIdOf: (jobId: string) => string | null
+  /** The matrix's read of the open flags (migration 013); null while it loads. */
+  flagsState: FlagsState | null
+  /** The open flag on (job, this model), if any. */
+  flagFor: (jobId: string) => MatrixFlag | null
+  /** When (job, this model) was last re-timed, if after its flag was set. */
+  retimedFor: (jobId: string) => string | null
+  /** A flag was set or cleared: the matrix re-reads the flags only. */
+  onFlagsChanged: () => void
   /** Something was written. The matrix re-reads, so the cell, the row total, the header counts and
    * the coverage figure all move together — and this drawer stays open on top of the new numbers. */
   onChanged: () => void
@@ -319,7 +330,9 @@ export default function MatrixCellDrawer({
                       className="lm-cell-job"
                       onClick={() => focusJob(j.id)}
                     >
-                      <span className="lm-cell-job-name">{j.name}</span>
+                      <span className="lm-cell-job-name">
+                        {flagFor(j.id) && <span className="lm-flag-mark" title="Flagged" aria-label="Flagged" />}{j.name}
+                      </span>
                       {cell && (
                         <span className="lm-cell-job-meta">
                           <span className={
@@ -350,7 +363,9 @@ export default function MatrixCellDrawer({
                         title={`${j.name} does not apply to ${product.model} — open it to apply it`}
                         onClick={() => focusJob(j.id)}
                       >
-                        <span className="lm-cell-job-name">{j.name}</span>
+                        <span className="lm-cell-job-name">
+                          {flagFor(j.id) && <span className="lm-flag-mark" title="Flagged" aria-label="Flagged" />}{j.name}
+                        </span>
                       </button>
                     ))}
                   </>
@@ -371,6 +386,20 @@ export default function MatrixCellDrawer({
                   ← all {plural(jobs.length, 'job')} in {columnLabel}
                 </button>
               )}
+
+              {/* The flag on this cell (job × this model): migration 013, lib/matrixFlags. */}
+              <MatrixFlagBox
+                supabase={supabase}
+                userId={userId}
+                role={role}
+                jobId={focusedJob.id}
+                productId={product.id}
+                model={product.model}
+                flagsState={flagsState}
+                flag={flagFor(focusedJob.id)}
+                retimedAt={retimedFor(focusedJob.id)}
+                onChanged={onFlagsChanged}
+              />
 
               {/* Applies, at job level. The definition is not restated here: the matrix handed it
                   over, and it came from lib/coverage. */}

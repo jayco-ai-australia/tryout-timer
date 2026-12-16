@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   VIEW_ONLY_MESSAGE, WRITE_ONLY_SCREENS, canAccessAdminArea, canDeletePermanently, canDeleteSection, canDeleteTime, canEditStructure,
-  canEditTime, canManageTimes, canMoveSectionToTeam, canOpenScreen, canPromoteTime, canRestoreJob, canWrite,
+  canClearFlag, canEditTime, canManageTimes, canMoveSectionToTeam, canOpenScreen, canPromoteTime, canRestoreJob, canSetFlag, canWrite,
   promoteBlockedReason, timeEditBlockedReason,
 } from './permissions.ts'
 import { GENERIC_DENIED_MESSAGE, makeGuardedFetch, restTable } from './guardedFetch.ts'
@@ -146,4 +146,25 @@ test("guard: a database refusal for a viewer who got past the browser also says 
   const { fetch } = guard('viewer', refuse)
   const res = await fetch(`${REST}/profiles?id=eq.2`, { method: 'PATCH' })
   assert.equal((await res.json()).message, 'You have view-only access.')
+})
+
+test('matrix flags: anyone who writes sets one; the setter or a manager or admin clears it', () => {
+  assert.equal(canSetFlag('user'), true)
+  assert.equal(canSetFlag('manager'), true)
+  assert.equal(canSetFlag('admin'), true)
+  assert.equal(canSetFlag('viewer'), false)
+  assert.equal(canSetFlag(null), false)
+
+  const mine = { flagged_by: U }
+  const theirsFlag = { flagged_by: 'someone-else' }
+  const orphan = { flagged_by: null }
+  assert.equal(canClearFlag({ userId: U, role: 'user' }, mine), true, 'the setter clears their own')
+  assert.equal(canClearFlag({ userId: U, role: 'user' }, theirsFlag), false, "a user cannot clear someone else's")
+  assert.equal(canClearFlag({ userId: U, role: 'user' }, orphan), false, 'nor one whose setter was deleted')
+  for (const role of ['manager', 'admin']) {
+    assert.equal(canClearFlag({ userId: U, role }, theirsFlag), true, `${role} clears anyone's`)
+    assert.equal(canClearFlag({ userId: U, role }, orphan), true, `${role} clears an orphaned flag`)
+  }
+  assert.equal(canClearFlag({ userId: U, role: 'viewer' }, mine), false, 'a viewer clears nothing, even a flag in their name')
+  assert.equal(canClearFlag({ userId: U, role: null }, mine), false)
 })

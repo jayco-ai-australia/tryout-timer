@@ -82,6 +82,25 @@ export function canManageTimes(role: UserRole | null): boolean {
 }
 
 /**
+ * Labour Matrix flags (migration 013). Anyone who can write may SET a flag; a viewer may not.
+ * Mirrors the insert policy on matrix_flags.
+ */
+export function canSetFlag(role: UserRole | null): boolean {
+  return canWrite(role)
+}
+
+/**
+ * May this person CLEAR this flag? Whoever set it, or any manager or admin. Mirrors the update
+ * policy on matrix_flags. A flag whose setter has since been deleted (flagged_by null) is left to
+ * a manager or admin.
+ */
+export function canClearFlag(actor: PermissionActor, flag: { flagged_by: string | null }): boolean {
+  if (!canWrite(actor.role)) return false
+  if (canManageTimes(actor.role)) return true
+  return flag.flagged_by !== null && flag.flagged_by === actor.userId
+}
+
+/**
  * /admin and /config. Admin ONLY — a manager is redirected exactly as a plain user is.
  *
  * Kept as its own function rather than folded into canManageTimes so that the day somebody wants

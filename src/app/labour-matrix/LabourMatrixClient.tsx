@@ -26,6 +26,8 @@ import { usePageSetup } from '@/lib/usePageSetup'
 import { ModelSeriesPicker } from '@/components/ModelLinker'
 import AreaChips from '@/components/AreaChips'
 import MatrixCellDrawer from './MatrixCellDrawer'
+import { fmtFlagWhen } from './MatrixFlagBox'
+import { fetchOpenFlags, flagCellKey, type FlagsState, type MatrixFlag } from '@/lib/matrixFlags'
 import AddTimeDrawer from '@/components/AddTimeDrawer'
 import { canWrite } from '@/lib/permissions'
 import { groupProducts } from '@/lib/productGroups'
@@ -283,7 +285,7 @@ interface JobRow { id: string; name: string; section_id: string | null; producti
 interface SectionRow { id: string; name: string; team_id: string | null; sort_order: number | null }
 interface OperationRow { id: string; job_id: string; name: string }
 interface PairRow { operation_id: string; product_id: string }
-interface TimeRow extends TimeExclusionFlags { id: string; operation_id: string; total_minutes: number | null; superseded_by: string | null; chassis_id: string | null; is_estimated: boolean }
+interface TimeRow extends TimeExclusionFlags { id: string; operation_id: string; total_minutes: number | null; superseded_by: string | null; chassis_id: string | null; is_estimated: boolean; created_at: string }
 interface TimeModelRow { operation_time_id: string; product_id: string }
 /** production_line_id is what SCOPES the Team filter. A team belongs to exactly one line (it is
  * NOT NULL on the table — see lib/types' Team), and without the column the picker could only
@@ -630,7 +632,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         const ownTimes = await fetchAllChunked<TimeRow>(
           timeIds, READ_CHUNK,
           (chunk) => onlyCountedTimes(supabase
-            .from('operation_times').select(`id, operation_id, total_minutes, superseded_by, chassis_id, is_estimated, ${TIME_FLAG_COLUMNS}`)
+            .from('operation_times').select(`id, operation_id, total_minutes, superseded_by, chassis_id, is_estimated, created_at, ${TIME_FLAG_COLUMNS}`)
             .in('id', chunk).is('superseded_by', null))
             .order('id') as unknown as RangeableQuery<TimeRow>,
           { table: 'operation_times' },
@@ -1575,6 +1577,67 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * to nothing and the drawer unmounts.
    */
   const [cellTarget, setCellTarget] = useState<{ columnKey: string; productId: string } | null>(null)
+
+  /**
+   * ── Flags (migration 013, lib/matrixFlags) ────────────────────────────────────────────
+   * The OPEN job-level flags on the models in the grid, read on their own: setting or clearing
+   * one re-reads only these, never the whole line. 'missing' until 013 has been run, and then the
+   * grid simply shows none and the drawer says why.
+   */
+  const [flagsState, setFlagsState] = useState<FlagsState | null>(null)
+  const [flagsTick, setFlagsTick] = useState(0)
+  const refreshFlags = useCallback(() => setFlagsTick((t) => t + 1), [])
+  const flagProductKey = useMemo(() => visibleProducts.map((p) => p.id).sort().join(','), [visibleProducts])
+  useEffect(() => {
+    if (!flagProductKey) { setFlagsState(null); return }
+    let cancelled = false
+    fetchOpenFlags(supabase, flagProductKey.split(',')).then((s) => { if (!cancelled) setFlagsState(s) })
+    return () => { cancelled = true }
+  }, [supabase, flagProductKey, flagsTick])
+  const openFlags = useMemo(
+    () => (flagsState?.status === 'ok' ? flagsState.flags : new Map<string, MatrixFlag>()),
+    [flagsState],
+  )
+
+  /**
+   * When (job, model) was last re-timed, if that was AFTER its flag was set: the newest of the
+   * cell's current figures that are the model's OWN (a carried figure is the predecessor's record,
+   * not a re-time of this cell). A hint only; nothing clears a flag but a person.
+   */
+  const timeCreatedAt = useMemo(() => new Map(source.operationTimes.map((t) => [t.id, t.created_at])), [source.operationTimes])
+  const retimedSince = useCallback((jobId: string, productId: string): string | null => {
+    const flag = openFlags.get(flagCellKey(jobId, productId))
+    if (!flag) return null
+    let latest: string | null = null
+    for (const o of source.operations) {
+      if (o.job_id !== jobId) continue
+      const key = operationProductKey(o.id, productId)
+      if (source.carried.has(key)) continue
+      const stat = source.stats[key]
+      const at = stat ? timeCreatedAt.get(stat.currentId) : undefined
+      if (at && (!latest || at > latest)) latest = at
+    }
+    return latest && new Date(latest) > new Date(flag.flagged_at) ? latest : null
+  }, [openFlags, source.operations, source.carried, source.stats, timeCreatedAt])
+
+  /** What a cell's flag marker says, at whatever grain: the flag itself on a job cell, a count of
+   * flagged jobs on a section or team cell. Operation cells carry none yet (no operation flags). */
+  const flagMarkFor = useCallback((col: MatrixColumn, productId: string): CellFlag | null => {
+    if (grain === 'operation') return null
+    if (grain === 'job') {
+      const f = openFlags.get(flagCellKey(col.key, productId))
+      if (!f) return null
+      const re = retimedSince(col.key, productId)
+      return {
+        count: 1,
+        text: `Flagged by ${f.flagged_by_name ?? 'someone no longer in the app'}, ${fmtFlagWhen(f.flagged_at)}: ${f.note}`
+          + (re ? ` · re-timed since (${fmtFlagWhen(re)})` : ''),
+      }
+    }
+    let count = 0
+    for (const jobId of col.jobIds) if (openFlags.has(flagCellKey(jobId, productId))) count += 1
+    return count === 0 ? null : { count, text: `${plural(count, 'flagged job')} under ${col.label}: open the cell to read ${count === 1 ? 'it' : 'them'}` }
+  }, [grain, openFlags, retimedSince])
   const targetColumn = cellTarget ? columns.find((c) => c.key === cellTarget.columnKey) ?? null : null
   const targetProduct = cellTarget ? visibleProducts.find((p) => p.id === cellTarget.productId) ?? null : null
 
@@ -2621,6 +2684,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                                   <Cell
                                     key={col.key}
                                     cell={columnCells.get(`${col.key}:${p.id}`)}
+                                    flag={flagMarkFor(col, p.id)}
                                     columnLabel={col.label}
                                     jobCount={col.jobIds.length}
                                     grain={grain}
@@ -2681,6 +2745,10 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           jobLinkCountsFor={jobLinkCountsFor}
           lineId={lineId}
           teamIdOf={teamIdOf}
+          flagsState={flagsState}
+          flagFor={(jobId) => openFlags.get(flagCellKey(jobId, targetProduct.id)) ?? null}
+          retimedFor={(jobId) => retimedSince(jobId, targetProduct.id)}
+          onFlagsChanged={refreshFlags}
           onChanged={refreshMatrix}
           onClose={() => setCellTarget(null)}
         />
@@ -2762,7 +2830,8 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               sum of that job’s operations’ current recorded times, and superseded runs are kept
               but never counted. The number in brackets beside a model is how many builds it has
               booked on line from {fmtScheduleDate(todayIsoDate())}; a model with none has no
-              bracket.
+              bracket. <span className="lm-print-key-flag">!</span> with a corner mark = flagged to come back to
+              (on a section or team cell: a job beneath it is flagged); the note is in the app.
             </p>
           </div>
 
@@ -2787,6 +2856,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                     <Cell
                       key={col.key}
                       cell={columnCells.get(`${col.key}:${p.id}`)}
+                      flag={flagMarkFor(col, p.id)}
                       columnLabel={col.label}
                       jobCount={col.jobIds.length}
                       grain={grain}
@@ -3109,8 +3179,15 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
  * mono office printer it lands as a mid-grey LIGHTER than the black around it. Bold is what
  * survives that, and it is why the red is never the only cue.
  */
-function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, forPrint = false }: {
+/** A flag marker on a cell: how many flags (1 on a job cell) and what the hover says. */
+interface CellFlag { count: number; text: string }
+
+function Cell({ cell, flag = null, columnLabel, jobCount, grain, model, onOpen, onEstimate, forPrint = false }: {
   cell: MatrixCell | undefined
+  /** An open flag on this cell (or under it, at Section and Team grain): migration 013. Drawn as
+   * a magenta corner triangle, and on paper as that plus "!". It sits on top of every other state,
+   * colour and background, so it never replaces one. */
+  flag?: CellFlag | null
   columnLabel: string
   /** How many visible jobs the column covers — 1 at job grain. Only used in the tooltip, to say
    * what a coarse figure is a sum OF. */
@@ -3131,7 +3208,10 @@ function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, f
   // inside the <td>: a button would need its own box model in a 13mm-wide cell and would fight the
   // sticky column's overflow, and the whole cell is the target anyway.
   const untimed = !!cell && cell.applies && cell.timedOps === 0
-  const open = forPrint ? undefined : (untimed && onEstimate ? onEstimate : onOpen)
+  // A FLAGGED cell always opens the drawer, red 0.0 or not: that is where the flag is read and
+  // cleared. Only an unflagged red 0.0 goes straight to Estimate (or time entry).
+  const toEstimate = untimed && !!onEstimate && !flag
+  const open = forPrint ? undefined : (toEstimate ? onEstimate : onOpen)
   const interactive = open
     ? {
       onClick: open,
@@ -3146,13 +3226,20 @@ function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, f
   // BLANK, not 0: nothing under this column applies to this model, and 0 would be a claim that
   // something does and takes no time. Given a title anyway, because on screen an empty cell in a
   // 9,000-cell grid invites "is this broken?" and one hover should answer it.
+  // The flag: a class for the corner triangle, its words on hover, and "!" on paper.
+  const flagged = flag ? ' lm-flagged' : ''
+  const flagNote = flag && !forPrint ? `\n⚑ ${flag.text}` : ''
+  const bang = flag && forPrint ? <span className="lm-flag-bang">!</span> : null
+
   if (!cell || !cell.applies) {
     return (
       <td
-        className={`${base} ${base}-na${open ? ' lm-td-open' : ''}`}
-        title={forPrint ? undefined : `${scope} does not apply to ${model} — click to apply it`}
+        className={`${base} ${base}-na${flagged}${open ? ' lm-td-open' : ''}`}
+        title={forPrint ? undefined : `${scope} does not apply to ${model} — click to apply it${flagNote}`}
         {...interactive}
-      />
+      >
+        {bang}
+      </td>
     )
   }
 
@@ -3178,11 +3265,12 @@ function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, f
       : state === 'partial' ? `${scope} · ${model} — ${cell.timedOps} of ${cell.totalOps} operations timed; the figure is incomplete`
         : `${scope} · ${model} — ${plural(cell.totalOps, 'operation')}, all timed`)
       + sourceNote
-      + (untimed && onEstimate ? (grain === 'operation' ? ' · click to enter a time for it' : ' · click to estimate it from measured models') : ' · click to open')
+      + (toEstimate ? (grain === 'operation' ? ' · click to enter a time for it' : ' · click to estimate it from measured models') : ' · click to open')
+      + flagNote
 
   return (
-    <td className={`${base}${cls}${open ? ' lm-td-open' : ''}`} title={title} {...interactive}>
-      {fmtMinutes(cell.minutes)}{state === 'partial' ? '*' : ''}
+    <td className={`${base}${cls}${flagged}${open ? ' lm-td-open' : ''}`} title={title} {...interactive}>
+      {fmtMinutes(cell.minutes)}{state === 'partial' ? '*' : ''}{bang}
     </td>
   )
 }
@@ -3238,6 +3326,8 @@ function Legend() {
       <span className="lm-legend-item"><span className="lm-legend-fig lm-src-measured">142.5</span> Measured</span>
       <span className="lm-legend-item"><span className="lm-legend-fig lm-src-estimated">142.5</span> Estimated — or a mix of measured and estimated, which counts as estimated</span>
       <span className="lm-legend-item"><span className="lm-legend-fig lm-src-carried">142.5</span> Carried over — from the previous model year, not yet timed on this model (in part, if mixed with measured)</span>
+      <span className="lm-legend-sep" aria-hidden />
+      <span className="lm-legend-item"><span className="lm-legend-fig lm-flagged">142.5</span> Flagged to come back to — hover for the note, open the cell to clear it</span>
     </div>
   )
 }
