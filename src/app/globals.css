@@ -3658,11 +3658,12 @@ body {
     line-height: 1.3;
   }
 
-  /* Operation grain: wrap long operation names onto up to three lines (see .lm-grain-operation). */
+  /* Operation grain: wrap long operation names onto up to three lines (see .lm-grain-operation),
+     in the same 33mm as a job heading, so the header is no taller than at Job grain. */
   .lm-print-operation .lm-print-th-job-text {
     white-space: normal;
     overflow-wrap: anywhere;
-    max-height: 40mm;
+    max-height: 33mm;
     max-width: 10mm;
   }
 

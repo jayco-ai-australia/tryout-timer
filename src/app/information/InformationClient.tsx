@@ -258,11 +258,12 @@ export default function InformationClient() {
           <h3>By section — the Labour Matrix</h3>
           <p>
             One production line’s models as a grid, grouped by product type and series. The columns can be
-            switched between Team, Section and Job, and the rows narrowed to one model year or one series.
+            switched between Team, Section, Job and Operation, and the rows narrowed to one model year or one series.
           </p>
           <p>
             Click a job’s heading to see its <strong>operations</strong> as the columns, one figure per operation
-            per model; at Section grain, click a section’s heading to see all of its operations. <em>Back to all
+            per model; at Section grain, click a section’s heading to see all of its operations. Operation is
+            greyed out until a job or section has been picked. <em>Back to all
             jobs</em> returns to the grid. A red 0.0 there opens Add Time with that operation already ticked.
           </p>
           <p>

@@ -2020,9 +2020,14 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   // Bands are computed off the COLUMNS, whatever grain produced them — nothing here assumes a
   // count. Team and Section grain usually come out as a single band; job grain on a full line
   // runs to four or five. Either way the band heading names the range it holds.
-  // Operation grain takes the roll-up's 26: its figures are one operation's, narrower than a
-  // job's, and a scoped sheet (a job or a section, ≤ 45 operations) then stays to two sheets.
-  const printBandSize = grain === 'job' ? PRINT_BAND_COLUMNS_JOB : PRINT_BAND_COLUMNS_ROLLUP
+  // Operation grain takes the roll-up's 26 as a CAP and then evens the sheets out: its figures
+  // are one operation's, narrower than a job's, and a scoped sheet (a job or a section, ≤ 45
+  // operations) stays to two sheets across. Evened so a 27-operation job prints 14 + 13 rather
+  // than 26 + a sheet holding one column.
+  const printBandSize = grain === 'job' ? PRINT_BAND_COLUMNS_JOB
+    : grain === 'operation' && columns.length > 0
+      ? Math.ceil(columns.length / Math.ceil(columns.length / PRINT_BAND_COLUMNS_ROLLUP))
+      : PRINT_BAND_COLUMNS_ROLLUP
   const printBands = useMemo(() => chunked(columns, printBandSize), [columns, printBandSize])
 
   const ready = !!lineId && !loading && !error && visibleProducts.length > 0
