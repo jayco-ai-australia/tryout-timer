@@ -92,6 +92,14 @@ Password sign-in, sign-up, forgot/reset password, the Add user password, and `/a
 
 ## Changelog
 
+### 0.2.8 (Labour Matrix: Operation grain)
+- **Labour Matrix** has a fourth grain, **Operation**: one column per operation, for ONE job or ONE section. Click a job's heading at Job grain, or a section's heading at Section grain, to open its operations. A line above the grid names what is shown, with **Back to all jobs** (or sections). Until a job or section has been picked the Operation button is greyed, and hovering over it says how. Team is not offered (a team runs to about 130 operations). The last job or section picked is remembered, so the Operation button reopens it.
+- Each cell is one operation for one model, with the same colours as the job cells (measured, estimated, carried over, red 0.0 when it applies and isn't timed, hatched when it doesn't apply). A job's operation cells add up to its job cell, and the row total is the job's or section's total.
+- At Operation grain a red 0.0 opens **Add Time** for that job and model with that operation already ticked. A viewer still gets the cell drawer. Other cells open the cell drawer on the job, as at Job grain.
+- **Exceptions are unchanged**: always job level. At Operation grain, Print exceptions prints the same sheet as at Job grain, over all the jobs and not only the one picked.
+- Operation headings may wrap onto up to three lines (operation names are longer than job names). Print matrix at Operation grain puts 26 operations on each A3 sheet, so one job or one section is one or two sheets across (Caravan: Wall Bay Build 17 → 1, Roof Build 27 → 2, section Welding 34 → 2). The sheet's Grain line names the job or section.
+- Information page updated. Service worker cache bumped to `tryout-timer-v11`. No SQL, no new environment variables. Deploy: `scripts/build-and-swap.sh` in `~/Projects/tryout-timer`. Rollback: put `main` back to `ac1650d` (0.2.7 plus the 012 migration files) and run `scripts/build-and-swap.sh`.
+
 ### 0.2.7 (Labour Matrix: Print exceptions; summary and colour key behind the (i))
 - **Labour Matrix** has a **Print exceptions** button beside Print matrix. It prints, on A4 portrait, every job that applies to a model with no time at all (none of the model's own and none carried over): the red cells, as a list to work down. It follows the filters on screen (line, build line, model year, series, team, Show, Future builds only, picked models).
 - Beside the button, **by job** (the default) lists each job once with the models it isn't timed on ("All 12 models", "All but …" or the names), then a key giving each model's vans scheduled and first online date. **By model** gives each model its own table, soonest first online. The choice is remembered.

@@ -26,6 +26,8 @@ import { usePageSetup } from '@/lib/usePageSetup'
 import { ModelSeriesPicker } from '@/components/ModelLinker'
 import AreaChips from '@/components/AreaChips'
 import MatrixCellDrawer from './MatrixCellDrawer'
+import AddTimeDrawer from '@/components/AddTimeDrawer'
+import { canWrite } from '@/lib/permissions'
 import { groupProducts } from '@/lib/productGroups'
 import { modelYearKey, modelYearOptions } from '@/lib/predecessors'
 import {
@@ -110,13 +112,42 @@ const LABOUR_SOURCES: { key: LabourSource; label: string; hint: string }[] = [
  * (sections.team_id). jobs.team_id exists and is legacy; reading it would give this screen a
  * second answer to "whose job is this" that could disagree with the section it rolls up through.
  */
-type Grain = 'team' | 'section' | 'job'
+type Grain = 'team' | 'section' | 'job' | 'operation'
 
 const GRAINS: { key: Grain; label: string; noun: string; hint: string }[] = [
   { key: 'team', label: 'Team', noun: 'team', hint: 'One column per team — the sum of its sections' },
   { key: 'section', label: 'Section', noun: 'section', hint: 'One column per section — the sum of its jobs' },
   { key: 'job', label: 'Job', noun: 'job', hint: 'One column per job — the figures every coarser view is built from' },
+  { key: 'operation', label: 'Operation', noun: 'operation', hint: 'One column per operation of the selected job or section' },
 ]
+
+/**
+ * ── Operation grain ─────────────────────────────────────────────────────────────────────────
+ *
+ * The one grain FINER than the job, and the only one that needs a scope. A Caravan line has
+ * ~590 operations against ~140 jobs, which is a grid nobody can read and the screen would draw
+ * 16,000–99,000 cells for. So Operation grain shows the operations of ONE job or ONE section,
+ * picked by clicking that job's heading at Job grain or that section's at Section grain; with
+ * nothing picked the Operation button is greyed. Team scope is deliberately not offered (a team
+ * runs to ~130 operations).
+ *
+ * The scope narrows the JOBS (visibleJobs) before anything is computed, so the row totals,
+ * coverage and the printed sheet are those of the scoped job or section and still add up. Each
+ * cell is one (operation, model) pair, read off the same stats, carry-over map and estimate ids
+ * the job cells are built from — nothing is asked of the database that Job grain didn't already
+ * ask, except the operations' names.
+ *
+ * Exceptions are untouched: always job level, over the jobs Job grain would show, so the
+ * exceptions sheet printed from here is the one printed from Job grain.
+ */
+interface OperationScope { kind: 'job' | 'section'; id: string }
+function parseOperationScope(stored: string): OperationScope | null {
+  const [kind, id] = stored.split(':')
+  return (kind === 'job' || kind === 'section') && id ? { kind, id } : null
+}
+
+/** Why Operation is greyed, and how to get there. */
+const OPERATION_GRAIN_HINT = 'Pick a job or section to see its operations: click a job’s heading at Job grain, or a section’s at Section grain'
 
 /** A column of the grid, at whatever grain is selected. At job grain `jobIds` holds exactly one
  * id and the column IS the job; at coarser grains it holds every visible job beneath it, which
@@ -250,7 +281,7 @@ interface JobRow { id: string; name: string; section_id: string | null; producti
 /** sort_order is the LINE-WIDE production sequence, independent of team, and it is what orders
  * the Section-grain columns (lib/sections' compareSections). */
 interface SectionRow { id: string; name: string; team_id: string | null; sort_order: number | null }
-interface OperationRow { id: string; job_id: string }
+interface OperationRow { id: string; job_id: string; name: string }
 interface PairRow { operation_id: string; product_id: string }
 interface TimeRow extends TimeExclusionFlags { id: string; operation_id: string; total_minutes: number | null; superseded_by: string | null; chassis_id: string | null; is_estimated: boolean }
 interface TimeModelRow { operation_time_id: string; product_id: string }
@@ -451,8 +482,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   /** Job level is the default: it is the grain the figures are actually computed at, and the
    * one that answers "which job do I go and time". The coarser two are roll-ups of it. */
   const [storedGrain, setGrain] = usePersistedFilter('labourMatrix.grain', 'job')
-  /** Persisted; an unrecognised stored value is Job. */
-  const grain: Grain = GRAINS.some((g) => g.key === storedGrain) ? (storedGrain as Grain) : 'job'
+  /** Persisted; an unrecognised stored value is Job. Operation only counts once its scope has
+   * been checked against the jobs on screen — see `grain`, below visibleJobs. */
+  const requestedGrain: Grain = GRAINS.some((g) => g.key === storedGrain) ? (storedGrain as Grain) : 'job'
+  /** The job or section Operation grain is scoped to, as `job:<id>` or `section:<id>`. Kept when
+   * going back up a grain, so the Operation button stays usable for the last one picked. */
+  const [storedOpScope, setStoredOpScope] = usePersistedFilter('labourMatrix.opScope', '')
 
   /** The summary line and the colour key, behind the (i) beside the title. Closed by default, so
    * the grid starts higher on a tablet. Persisted as '1' / '0' like Future builds only. */
@@ -625,7 +660,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         ])]
         const linkedOperations = await selectIn<OperationRow>(opIds, async (chunk) => {
           const res = await supabase
-            .from('operations').select('id, job_id').in('id', chunk).eq('is_active', true)
+            .from('operations').select('id, job_id, name').in('id', chunk).eq('is_active', true)
           if (res.error) logSupabaseError('labour-matrix — operations WHERE id IN (…) AND is_active', res.error)
           return res
         })
@@ -1194,13 +1229,44 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * changed) reads as "All areas" rather than filtering by an id nothing matches. */
   const activeAreaLineId = preAssemblyAreas.some((a) => a.id === areaLineId) ? areaLineId : ''
 
-  /** The columns' jobs: past Show, Team and the area chip. Everything below — columns, row
-   * totals, coverage, the printed sheet — reads this, so they all narrow together. */
-  const visibleJobs = useMemo(
+  /** The jobs past Show, Team and the area chip — before Operation grain's scope. */
+  const unscopedJobs = useMemo(
     () => (activeAreaLineId
       ? sourceJobs.filter((j) => j.production_line_id === activeAreaLineId)
       : sourceJobs),
     [sourceJobs, activeAreaLineId],
+  )
+
+  /** Operation grain's scope, checked against the jobs on screen: a job or section the filters
+   * have since hidden (another line, a Team or Show change) is no scope at all, and then the
+   * Operation button greys and a stored Operation grain reads as Job. */
+  const opScope = useMemo(() => {
+    const sc = parseOperationScope(storedOpScope)
+    if (!sc) return null
+    const jobs = sc.kind === 'job'
+      ? unscopedJobs.filter((j) => j.id === sc.id)
+      : unscopedJobs.filter((j) => hierarchy.sectionOf.get(j.id)?.id === sc.id)
+    if (jobs.length === 0) return null
+    const section = hierarchy.sectionOf.get(jobs[0].id) ?? null
+    return {
+      ...sc,
+      jobIds: new Set(jobs.map((j) => j.id)),
+      label: sc.kind === 'job' ? jobs[0].name : section?.name ?? 'Section',
+      /** The job's section, said beside the job's name. Null for a section scope. */
+      sectionLabel: sc.kind === 'job' ? section?.name ?? 'No section' : null,
+    }
+  }, [storedOpScope, unscopedJobs, hierarchy])
+
+  /** The grain on screen: the stored one, except Operation with no usable scope, which is Job. */
+  const grain: Grain = requestedGrain === 'operation' && !opScope ? 'job' : requestedGrain
+
+  /** The columns' jobs: past Show, Team, the area chip and, at Operation grain, the scope.
+   * Everything below — columns, row totals, coverage, the printed sheet — reads this, so they
+   * all narrow together. Exceptions read `unscopedJobs` instead: they are job level at every
+   * grain. */
+  const visibleJobs = useMemo(
+    () => (grain === 'operation' && opScope ? unscopedJobs.filter((j) => opScope.jobIds.has(j.id)) : unscopedJobs),
+    [grain, opScope, unscopedJobs],
   )
 
   /**
@@ -1209,7 +1275,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * A grouping of `visibleJobs` and nothing else — so every filter that narrowed the jobs
    * (Show, Team) has already been applied before a column exists, at every grain.
    */
-  const columns: MatrixColumn[] = useMemo(() => {
+  const buildColumns = useCallback((colGrain: Grain, jobs: JobRow[]): MatrixColumn[] => {
     // ── Under Show = Pre-assembly the columns are ORDERED BY AREA ──────────────────────────
     // Area A–Z, then the section's sort_order within the area. sort_order is a per-line
     // sequence, so sorting on it alone interleaves Lamination's "Stage 1" with Chassis's and
@@ -1232,8 +1298,29 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       : null)
     const built: Built[] = []
 
-    if (grain === 'job') {
-      for (const j of visibleJobs) {
+    if (colGrain === 'operation') {
+      // One column per operation of each job, A–Z within the job like /estimate and the Add time
+      // list. The job is the column's parent, so the parent row heads each job's operations.
+      const opsByJob = new Map<string, OperationRow[]>()
+      for (const o of source.operations) {
+        const list = opsByJob.get(o.job_id)
+        if (list) list.push(o)
+        else opsByJob.set(o.job_id, [o])
+      }
+      for (const j of jobs) {
+        const section = hierarchy.sectionOf.get(j.id) ?? null
+        const ops = [...(opsByJob.get(j.id) ?? [])].sort((a, b) => a.name.localeCompare(b.name))
+        for (const o of ops) {
+          built.push({
+            col: { key: o.id, label: o.name, jobIds: [j.id], areaId: areaIdOf(j), parent: { key: j.id, label: j.name } },
+            section,
+            none: false,
+            team: teamOf(section),
+          })
+        }
+      }
+    } else if (colGrain === 'job') {
+      for (const j of jobs) {
         const section = hierarchy.sectionOf.get(j.id) ?? null
         built.push({
           col: {
@@ -1247,10 +1334,10 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       }
     } else {
       const byKey = new Map<string, Built>()
-      for (const j of visibleJobs) {
+      for (const j of jobs) {
         const section = hierarchy.sectionOf.get(j.id) ?? null
         const areaId = areaIdOf(j)
-        const base = grain === 'section'
+        const base = colGrain === 'section'
           ? (section?.id ?? NO_SECTION)
           : (section?.team_id ?? NO_TEAM)
         // Keyed by area as well while the columns are grouped by it, so a column sits under
@@ -1258,17 +1345,17 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         // changes nothing; one that straddles two is two columns rather than one column filed
         // under whichever area its first job happened to be on.
         const key = areaId ? `${areaId}|${base}` : base
-        const label = grain === 'section' ? (section?.name ?? 'No section') : teamName(section)
+        const label = colGrain === 'section' ? (section?.name ?? 'No section') : teamName(section)
         let b = byKey.get(key)
         if (!b) {
           b = {
             col: {
               key, label, jobIds: [], areaId,
-              parent: grain === 'section'
+              parent: colGrain === 'section'
                 ? { key: section?.team_id ?? NO_TEAM, label: teamName(section) }
                 : null,
             },
-            section: grain === 'section' ? section : null,
+            section: colGrain === 'section' ? section : null,
             // The "doesn't reach the hierarchy" buckets — real, and not what anyone looks for first.
             none: base === NO_SECTION || base === NO_TEAM,
             team: teamOf(section),
@@ -1301,7 +1388,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       // compareSections, shared with every other section list. At Section grain and at Job grain,
       // so a section's jobs read together in the team's order (a job with no section last). The
       // printed sheet is built from this same array, so screen and paper cannot disagree.
-      if (grain !== 'team') {
+      if (colGrain !== 'team') {
         if (a.section && b.section) {
           const bySection = compareSections(a.section, b.section)
           if (bySection !== 0) return bySection
@@ -1309,9 +1396,21 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           return a.section ? -1 : 1
         }
       }
+      // Operation grain: a job's operations stay together, jobs A–Z as at Job grain.
+      if (colGrain === 'operation' && a.col.parent && b.col.parent && a.col.parent.key !== b.col.parent.key) {
+        return a.col.parent.label.localeCompare(b.col.parent.label) || a.col.parent.key.localeCompare(b.col.parent.key)
+      }
       return a.col.label.localeCompare(b.col.label)
     }).map((b) => b.col)
-  }, [grain, visibleJobs, hierarchy, source.teams, labourSource, lineSplit])
+  }, [hierarchy, source.teams, source.operations, labourSource, lineSplit])
+  const columns = useMemo(() => buildColumns(grain, visibleJobs), [buildColumns, grain, visibleJobs])
+  /** What the exceptions are grouped by: the grid's own columns, except at Operation grain,
+   * where they are Job grain's over the unscoped jobs — exceptions are job level everywhere. */
+  const exceptionGrain: Grain = grain === 'operation' ? 'job' : grain
+  const exceptionColumns = useMemo(
+    () => (grain === 'operation' ? buildColumns('job', unscopedJobs) : columns),
+    [grain, buildColumns, unscopedJobs, columns],
+  )
 
   /**
    * ── The area header row ───────────────────────────────────────────────────────────────
@@ -1369,7 +1468,44 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   )
   /** How many header rows are stacked — what Model and Total span to keep their corners. */
   const headerRows = 1 + (showAreaHeader ? 1 : 0) + (showParentHeader ? 1 : 0)
-  const parentNoun = grain === 'job' ? 'Section' : 'Team'
+  const parentNoun = grain === 'operation' ? 'Job' : grain === 'job' ? 'Section' : 'Team'
+
+  /**
+   * ── Operation grain's cells ─────────────────────────────────────────────────────────────
+   *
+   * One (operation, model) pair per cell, built only at Operation grain and only for the scoped
+   * jobs' operations. The same three facts the job cells are summed from, asked of the same maps:
+   *   applies   the pair is in model_operations (the job applies when ANY of its pairs does)
+   *   figure    the pair's stat — stats is gated to linked pairs, so only an applying pair has one
+   *   source    carried if carry-over supplied the pair, else the record decides estimated or
+   *             measured (lib/figureSource), exactly as Pass 2 of `cells` counts it.
+   * So a job's operation cells add up to its job cell, minutes, counts and colour alike.
+   * An operation is timed or not: there is no partial state at this grain.
+   */
+  const operationCells = useMemo(() => {
+    const out = new Map<string, MatrixCell>()
+    if (grain !== 'operation') return out
+    const jobIds = new Set(visibleJobs.map((j) => j.id))
+    const opIds = new Set(source.operations.filter((o) => jobIds.has(o.job_id)).map((o) => o.id))
+    const estimatedTimeIds = estimatedIdsOf(source.operationTimes)
+    for (const mo of source.modelOperations) {
+      if (!opIds.has(mo.operation_id)) continue
+      const cellKey = `${mo.operation_id}:${mo.product_id}`
+      if (out.has(cellKey)) continue
+      const pairKey = operationProductKey(mo.operation_id, mo.product_id)
+      const stat = source.stats[pairKey]
+      const carried = !!stat && source.carried.has(pairKey)
+      out.set(cellKey, {
+        minutes: stat ? stat.minutes : 0,
+        timedOps: stat ? 1 : 0,
+        totalOps: 1,
+        applies: true,
+        estimatedOps: stat && !carried && isEstimatedFigure(stat, estimatedTimeIds) ? 1 : 0,
+        carriedOps: carried ? 1 : 0,
+      })
+    }
+    return out
+  }, [grain, visibleJobs, source.operations, source.operationTimes, source.modelOperations, source.stats, source.carried])
 
   /**
    * ── The roll-up ───────────────────────────────────────────────────────────────────────
@@ -1402,6 +1538,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   const columnCells = useMemo(() => {
     // Job grain IS the job-level computation. Returned by identity, not rebuilt.
     if (grain === 'job') return cells
+    if (grain === 'operation') return operationCells
 
     const out = new Map<string, MatrixCell>()
     for (const col of columns) {
@@ -1426,7 +1563,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       }
     }
     return out
-  }, [grain, columns, visibleProducts, cells])
+  }, [grain, columns, visibleProducts, cells, operationCells])
 
   /**
    * ── The cell drawer ───────────────────────────────────────────────────────────────────
@@ -1534,6 +1671,48 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   const grainNoun = GRAINS.find((g) => g.key === grain)?.noun ?? 'column'
 
   /**
+   * ── Into and out of Operation grain ───────────────────────────────────────────────────
+   * A job's heading at Job grain, or a section's at Section grain, opens its operations. A
+   * "No section" bucket is not a section and has no scope. Back returns to the grain the scope
+   * came from and keeps the scope, so the Operation button still reopens it.
+   */
+  const scopeTargetOf = useCallback((col: MatrixColumn): OperationScope | null => {
+    if (grain === 'job') return { kind: 'job', id: col.jobIds[0] }
+    if (grain === 'section') {
+      const section = hierarchy.sectionOf.get(col.jobIds[0])
+      return section ? { kind: 'section', id: section.id } : null
+    }
+    return null
+  }, [grain, hierarchy])
+  const openOperations = useCallback((target: OperationScope) => {
+    setStoredOpScope(`${target.kind}:${target.id}`)
+    setGrain('operation')
+    setCellTarget(null)
+  }, [setStoredOpScope, setGrain])
+  const headingOpen = (col: MatrixColumn) => {
+    const target = scopeTargetOf(col)
+    if (!target) return {}
+    return {
+      onClick: () => openOperations(target),
+      role: 'button' as const,
+      tabIndex: 0,
+      onKeyDown: (e: React.KeyboardEvent) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openOperations(target) }
+      },
+    }
+  }
+  function backFromOperations() {
+    setGrain(opScope?.kind === 'section' ? 'section' : 'job')
+    setCellTarget(null)
+  }
+
+  /** Time entry for one operation × model, from a red 0.0 at Operation grain: the app's Add time
+   * flow, pre-filled with the job and the model and with the operation already ticked. */
+  const writer = canWrite(role)
+  const [opTimeEntry, setOpTimeEntry] = useState<{ operationId: string; jobId: string; productId: string } | null>(null)
+  const opTimeJob = opTimeEntry ? source.jobs.find((j) => j.id === opTimeEntry.jobId) ?? null : null
+
+  /**
    * A model's row total: the sum of its visible cells.
    *
    * Under Show=All with every team, this is exactly /model-total's headline for the same model —
@@ -1609,7 +1788,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     for (const p of visibleProducts) {
       const groups: ExceptionGroup[] = []
       let count = 0
-      for (const col of columns) {
+      for (const col of exceptionColumns) {
         const jobs: ExceptionJob[] = []
         for (const jobId of col.jobIds) {
           const cell = cells.get(`${jobId}:${p.id}`)
@@ -1620,7 +1799,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         }
         if (jobs.length === 0) continue
         // Job grain: one job per column, so consecutive jobs share one unlabelled group.
-        if (grain === 'job') {
+        if (exceptionGrain === 'job') {
           const last = groups[groups.length - 1]
           if (last) last.jobs.push(...jobs)
           else groups.push({ key: 'jobs', label: '', jobs })
@@ -1654,7 +1833,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     const jobGroups: ExceptionJobGroup[] = []
     let jobCount = 0
     let preAssembly = 0
-    for (const col of columns) {
+    for (const col of exceptionColumns) {
       const rows: ExceptionJobRow[] = []
       for (const jobId of col.jobIds) {
         const ms = modelsByJob.get(jobId)
@@ -1666,7 +1845,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       }
       if (rows.length === 0) continue
       jobCount += rows.length
-      if (grain === 'job') {
+      if (exceptionGrain === 'job') {
         const last = jobGroups[jobGroups.length - 1]
         if (last) last.rows.push(...rows)
         else jobGroups.push({ key: 'jobs', label: '', rows })
@@ -1675,7 +1854,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       }
     }
     return { models, total, jobGroups, jobCount, preAssembly }
-  }, [visibleProducts, columns, cells, grain, source.jobs, source.teams, source.futureByProductId, hierarchy, lineSplit])
+  }, [visibleProducts, exceptionColumns, cells, exceptionGrain, source.jobs, source.teams, source.futureByProductId, hierarchy, lineSplit])
 
 
   /** The same rows, under type and series headings — display only; see groupProducts. */
@@ -1771,11 +1950,17 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
 
     return {
       show, team, buildLine, rowScope, columnScope, series: activeSeries || 'All series', year: activeYear || 'All model years', models, modelNames, subset, schedule,
-      grain: `${grainMeta.label} level`,
+      // At Operation grain the scope is part of what the columns ARE, so it is in the same words.
+      grain: grain === 'operation' && opScope
+        ? `Operation level — ${opScope.kind === 'job' ? `job ${opScope.label} (section ${opScope.sectionLabel})` : `section ${opScope.label}`}`
+        : `${grainMeta.label} level`,
       // Capitalised for the band heading ("Teams 1–8 of 8").
       grainNoun: grainMeta.noun.charAt(0).toUpperCase() + grainMeta.noun.slice(1),
+      // The exceptions sheet is job level at Operation grain (see exceptionGrain).
+      exceptionsGrain: grain === 'operation' ? 'Job level' : `${grainMeta.label} level`,
+      exceptionsGrainNoun: grain === 'operation' ? 'Job' : grainMeta.noun.charAt(0).toUpperCase() + grainMeta.noun.slice(1),
     }
-  }, [labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, activeYear, modelCandidates, visibleProducts, futureOnly, grain])
+  }, [opScope, labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, activeYear, modelCandidates, visibleProducts, futureOnly, grain])
 
   /**
    * What the Show setting means for THIS sheet, in a sentence printed in a box under the title.
@@ -1835,6 +2020,8 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   // Bands are computed off the COLUMNS, whatever grain produced them — nothing here assumes a
   // count. Team and Section grain usually come out as a single band; job grain on a full line
   // runs to four or five. Either way the band heading names the range it holds.
+  // Operation grain takes the roll-up's 26: its figures are one operation's, narrower than a
+  // job's, and a scoped sheet (a job or a section, ≤ 45 operations) then stays to two sheets.
   const printBandSize = grain === 'job' ? PRINT_BAND_COLUMNS_JOB : PRINT_BAND_COLUMNS_ROLLUP
   const printBands = useMemo(() => chunked(columns, printBandSize), [columns, printBandSize])
 
@@ -2073,19 +2260,26 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               a segmented group it has already read. */}
           <div className="lm-toggle" role="group" aria-label="Grain">
             <span className="lm-toggle-label">Grain</span>
-            {GRAINS.map((g) => (
-              <button
-                key={g.key}
-                type="button"
-                title={g.hint}
-                className={grain === g.key ? 'lm-toggle-btn lm-toggle-btn-on' : 'lm-toggle-btn'}
-                // The open cell belongs to a column at the OLD grain, so it is dropped rather
-                // than left resolving to nothing.
-                onClick={() => { setGrain(g.key); setCellTarget(null) }}
-              >
-                {g.label}
-              </button>
-            ))}
+            {GRAINS.map((g) => {
+              // Operation needs a job or section to be picked first (see OperationScope).
+              const off = g.key === 'operation' && !opScope
+              return (
+                <button
+                  key={g.key}
+                  type="button"
+                  disabled={off}
+                  title={g.key !== 'operation' ? g.hint
+                    : opScope ? `Operations of ${opScope.kind} ${opScope.label} — click another job's or section's heading to change`
+                      : OPERATION_GRAIN_HINT}
+                  className={grain === g.key ? 'lm-toggle-btn lm-toggle-btn-on' : 'lm-toggle-btn'}
+                  // The open cell belongs to a column at the OLD grain, so it is dropped rather
+                  // than left resolving to nothing.
+                  onClick={() => { setGrain(g.key); setCellTarget(null) }}
+                >
+                  {g.label}
+                </button>
+              )
+            })}
           </div>
 
           {/* The same three-way toggle /model-total carries above its breakdown, with the same
@@ -2245,6 +2439,20 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           </p>
         )}
 
+        {/* Operation grain says what it is scoped to, with the way back, above the grid. */}
+        {lineId && !loading && grain === 'operation' && opScope && (
+          <div className="lm-opscope">
+            <button type="button" className="lm-models-action" onClick={backFromOperations}>
+              ← Back to all {opScope.kind === 'section' ? 'sections' : 'jobs'}
+            </button>
+            <span>
+              Operations of {opScope.kind} <strong>{opScope.label}</strong>
+              {opScope.sectionLabel && <> · section {opScope.sectionLabel}</>}
+              {' · '}{plural(columns.length, 'operation')}
+            </span>
+          </div>
+        )}
+
         {!lineId ? (
           <p style={EMPTY}>Select a production line to build its matrix</p>
         ) : loading ? (
@@ -2263,7 +2471,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             <p style={EMPTY}>No models on this line{filterIn}.</p>
           )
         ) : columns.length === 0 ? (
-          <p style={EMPTY}>No jobs match this Show / Team filter.</p>
+          <p style={EMPTY}>{grain === 'operation' ? `${opScope?.label ?? 'This job'} has no active operations.` : 'No jobs match this Show / Team filter.'}</p>
         ) : (
           <>
             {/* The summary and the key, behind the (i) beside the title (infoOpen). */}
@@ -2321,7 +2529,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 not on the window, or the model column scrolls away with everything else. */}
             <div className="lm-scroll">
               <table
-                className={`lm-table${showAreaHeader ? ' lm-has-area' : ''}${showParentHeader ? ' lm-has-parent' : ''}`}
+                className={`lm-table${showAreaHeader ? ' lm-has-area' : ''}${showParentHeader ? ' lm-has-parent' : ''}${grain === 'operation' ? ' lm-grain-operation' : ''}`}
                 style={{ '--lm-head-h': `${headHeight}px` } as React.CSSProperties}
               >
                 <thead ref={theadRef}>
@@ -2360,8 +2568,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                       // than it needs to be.
                       <th
                         key={col.key}
-                        className="lm-th-job"
-                        title={grain === 'job' ? col.label : `${col.label} — ${plural(col.jobIds.length, 'job')}`}
+                        className={scopeTargetOf(col) ? 'lm-th-job lm-th-job-open' : 'lm-th-job'}
+                        title={grain === 'job' ? `${col.label} — click to see its operations`
+                          : grain === 'section' && scopeTargetOf(col) ? `${col.label} — ${plural(col.jobIds.length, 'job')} — click to see its operations`
+                            : grain === 'operation' ? `${col.label} — ${col.parent?.label ?? 'job'}`
+                              : `${col.label} — ${plural(col.jobIds.length, 'job')}`}
+                        {...headingOpen(col)}
                       >
                         <span className="lm-th-job-text">{col.label}</span>
                       </th>
@@ -2412,7 +2624,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                                     // state the drawer exists to change, so the cells with nothing in them
                                     // are the ones most worth clicking.
                                     onOpen={() => setCellTarget({ columnKey: col.key, productId: p.id })}
-                                    onEstimate={() => openEstimate(col, p.id)}
+                                    onEstimate={grain === 'operation'
+                                      // One operation: straight to time entry for it. A viewer
+                                      // can't record, so for them the cell opens the drawer.
+                                      ? (writer ? () => setOpTimeEntry({ operationId: col.key, jobId: col.jobIds[0], productId: p.id }) : undefined)
+                                      : () => openEstimate(col, p.id)}
                                   />
                                 ))}
                                 {total.applies ? (
@@ -2452,7 +2668,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           grainLabel={GRAINS.find((g) => g.key === grain)?.label ?? 'Column'}
           columnLabel={targetColumn.label}
           jobs={targetJobs}
-          isJobGrain={grain === 'job'}
+          isJobGrain={grain === 'job' || grain === 'operation'}
           cellFor={cellFor}
           linkedOperationIds={targetLinkedOperationIds}
           minutesFor={targetMinutesFor}
@@ -2465,13 +2681,29 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         />
       )}
 
+      {/* Time entry for one operation, from a red 0.0 at Operation grain. */}
+      {opTimeEntry && opTimeJob && (
+        <AddTimeDrawer
+          productionLineId={opTimeJob.production_line_id ?? lineId}
+          teamId={teamIdOf(opTimeJob.id) ?? undefined}
+          sectionId={opTimeJob.section_id ?? undefined}
+          jobId={opTimeJob.id}
+          productIds={[opTimeEntry.productId]}
+          operationIds={[opTimeEntry.operationId]}
+          onDone={(result) => {
+            setOpTimeEntry(null)
+            if (result) refreshMatrix()
+          }}
+        />
+      )}
+
       {/* ── The printed document ────────────────────────────────────────────────────────
           A3 landscape (see print.css), cut into bands of printBandSize columns. Not
           .rp-doc: that class flattens everything inside it to black on purpose, and the red
           zeros are the point of this sheet. It follows /roadmap instead, which scopes its forced
           black to the prose and lets the chart keep its colour. */}
       {printMode === 'matrix' && ready && (
-        <div className="lm-print rp-print-only">
+        <div className={grain === 'operation' ? 'lm-print lm-print-operation rp-print-only' : 'lm-print rp-print-only'}>
           <div className="lm-print-head">
             <h1 className="lm-print-title">Labour Matrix · {lineName}</h1>
             {/* The filter state, in words, on the paper. A printed grid that doesn't say it was
@@ -2695,7 +2927,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
               means no time of the model’s own and none carried over from the previous model year.
             </p>
             <p className="rp-meta">
-              Grain: <strong>{filterPhrase.grain}</strong>
+              Grain: <strong>{filterPhrase.exceptionsGrain}</strong>
               {filterPhrase.buildLine && <>{' · Build line: '}<strong>{filterPhrase.buildLine}</strong></>}
               {' · '}<strong>{filterPhrase.year}</strong> · <strong>{filterPhrase.series}</strong> · <strong>{filterPhrase.team}</strong>
               {' · Show: '}<strong>{filterPhrase.show}</strong>
@@ -2744,7 +2976,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                     <Fragment key={g.key}>
                       {g.label && (
                         <tr className="rp-subhead">
-                          <td colSpan={4} className="lm-exc-sub">{filterPhrase.grainNoun}: {g.label}</td>
+                          <td colSpan={4} className="lm-exc-sub">{filterPhrase.exceptionsGrainNoun}: {g.label}</td>
                         </tr>
                       )}
                       {g.rows.map((r) => {
@@ -2832,7 +3064,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                   <Fragment key={g.key}>
                     {g.label && (
                       <tr className="rp-subhead">
-                        <td colSpan={4} className="lm-exc-sub">{filterPhrase.grainNoun}: {g.label}</td>
+                        <td colSpan={4} className="lm-exc-sub">{filterPhrase.exceptionsGrainNoun}: {g.label}</td>
                       </tr>
                     )}
                     {g.jobs.map((e) => (
@@ -2889,7 +3121,7 @@ function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, f
   forPrint?: boolean
 }) {
   const base = forPrint ? 'lm-print-td' : 'lm-td'
-  const scope = grain === 'job' ? columnLabel : `${columnLabel} (${plural(jobCount, 'job')})`
+  const scope = grain === 'job' || grain === 'operation' ? columnLabel : `${columnLabel} (${plural(jobCount, 'job')})`
   // The cell is a control on screen and a figure on paper. role/tabIndex rather than a <button>
   // inside the <td>: a button would need its own box model in a 13mm-wide cell and would fight the
   // sticky column's overflow, and the whole cell is the target anyway.
@@ -2941,7 +3173,7 @@ function Cell({ cell, columnLabel, jobCount, grain, model, onOpen, onEstimate, f
       : state === 'partial' ? `${scope} · ${model} — ${cell.timedOps} of ${cell.totalOps} operations timed; the figure is incomplete`
         : `${scope} · ${model} — ${plural(cell.totalOps, 'operation')}, all timed`)
       + sourceNote
-      + (untimed && onEstimate ? ' · click to estimate it from measured models' : ' · click to open')
+      + (untimed && onEstimate ? (grain === 'operation' ? ' · click to enter a time for it' : ' · click to estimate it from measured models') : ' · click to open')
 
   return (
     <td className={`${base}${cls}${open ? ' lm-td-open' : ''}`} title={title} {...interactive}>

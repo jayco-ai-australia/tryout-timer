@@ -65,6 +65,9 @@ export interface AddTimeDrawerProps {
   jobId?: string
   /** Pre-ticked models. /model-total passes the model in view. */
   productIds?: string[]
+  /** Operations pre-ticked for time entry (step 4). The Labour Matrix passes the one operation
+   * whose red 0.0 was clicked at Operation grain. Ticked only: it links nothing. */
+  operationIds?: string[]
   /**
    * Closed. Carries what was written when anything was, so a host can refresh its own figures —
    * null when the drawer was dismissed without saving.
@@ -229,7 +232,7 @@ function LockedChip({ label, value, onChange }: { label: string; value: string; 
 }
 
 export default function AddTimeDrawer({
-  productionLineId, teamId, sectionId, jobId, productIds, onDone,
+  productionLineId, teamId, sectionId, jobId, productIds, operationIds, onDone,
 }: AddTimeDrawerProps) {
   const supabase = useMemo(() => createClient(), [])
 
@@ -277,7 +280,7 @@ export default function AddTimeDrawer({
   const [minutesByOperation, setMinutesByOperation] = useState<Record<string, string>>({})
   /**
    * Operations ticked FOR TIME ENTRY — which ones a duration is being recorded against right now.
-   * Opens empty. It is not applicability and never becomes it: an operation can apply and have
+   * Opens empty, or with the caller's `operationIds`. It is not applicability and never becomes it: an operation can apply and have
    * no time (that is what a gap is), so ticking one here links nothing and unticking unlinks
    * nothing.
    *
@@ -287,7 +290,7 @@ export default function AddTimeDrawer({
    *                          the explicit "link and save" answer to the unlinked-time warning.
    *   operation_time_models  "this run counts for these models" — written by recordOperationTime.
    */
-  const [timeTicks, setTimeTicks] = useState<Set<string>>(new Set())
+  const [timeTicks, setTimeTicks] = useState<Set<string>>(() => new Set(operationIds ?? []))
   /** The apply prompt: open when set. `choosing` is the "Choose which apply" list, `picked` its ticks. */
   const [applyPrompt, setApplyPrompt] = useState<{ choosing: boolean; picked: Set<string> } | null>(null)
   const [applying, setApplying] = useState(false)

@@ -261,6 +261,11 @@ export default function InformationClient() {
             switched between Team, Section and Job, and the rows narrowed to one model year or one series.
           </p>
           <p>
+            Click a job’s heading to see its <strong>operations</strong> as the columns, one figure per operation
+            per model; at Section grain, click a section’s heading to see all of its operations. <em>Back to all
+            jobs</em> returns to the grid. A red 0.0 there opens Add Time with that operation already ticked.
+          </p>
+          <p>
             This is the view for <em>“where are the gaps across the range?”</em> — a column of untimed cells
             tells you where to send someone with a stopwatch.
           </p>
