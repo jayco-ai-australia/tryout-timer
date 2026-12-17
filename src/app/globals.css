@@ -3525,6 +3525,16 @@ body {
   .lm-exc-byjob td.rp-num { padding-right: 10px; }
   .lm-exc-byjob td.lm-exc-models { font-size: 8pt; line-height: 1.3; }
   .lm-exc-name { white-space: nowrap; }
+  /* Print flags: one row per flag; the note takes the width. */
+  .lm-flags-col-job { width: 24%; }
+  .lm-flags-col-model { width: 17%; }
+  .lm-flags-col-fig { width: 11%; }
+  .lm-flags-col-note { width: 31%; }
+  .lm-flags-col-who { width: 17%; }
+  .lm-flags-table td { vertical-align: top; }
+  .lm-flags-table td.rp-num { padding-right: 10px; }
+  .lm-flags-table tbody tr { break-inside: avoid; }
+  .lm-flags-sub { font-size: 7.5pt; color: #555; line-height: 1.25; margin-top: 1px; }
   /* The model key after the by-job list. */
   .lm-exc-key { width: auto; min-width: 60%; }
   /* Show, boxed under the title: whether pre-assembly is on this sheet. */
@@ -3852,6 +3862,10 @@ body {
   min-height: 40px;
 }
 .lm-future:hover { background: var(--bg); }
+.lm-flagged-only .lm-flag-mark { margin-right: -2px; }
+.lm-flagged-only:has(input:checked) { border-color: var(--flag); background: var(--flag-bg); }
+.lm-flagged-only:has(input:disabled) { cursor: default; opacity: .6; }
+.lm-flagged-only:has(input:disabled) input { cursor: default; }
 .lm-future input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--blue); cursor: pointer; }
 .lm-future:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
 /* What the filter costs, before it is pressed: "76 of 101". A toggle whose effect is invisible

@@ -29,7 +29,6 @@ import MatrixCellDrawer from './MatrixCellDrawer'
 import { fmtFlagWhen } from './MatrixFlagBox'
 import { fetchOpenFlags, flagCellKey, type FlagsState, type MatrixFlag } from '@/lib/matrixFlags'
 import AddTimeDrawer from '@/components/AddTimeDrawer'
-import { canWrite } from '@/lib/permissions'
 import { groupProducts } from '@/lib/productGroups'
 import { modelYearKey, modelYearOptions } from '@/lib/predecessors'
 import {
@@ -234,7 +233,7 @@ const MATRIX_PAGE_CSS = '@page { size: A3 landscape; margin: 9mm 10mm; }'
 const EXCEPTIONS_PAGE_CSS = '@page { size: A4 portrait; margin: 12mm; }'
 
 /** Which document Print mounts. */
-type PrintMode = 'matrix' | 'exceptions'
+type PrintMode = 'matrix' | 'exceptions' | 'flags'
 
 /**
  * ── Exceptions ─────────────────────────────────────────────────────────────────────────────
@@ -902,7 +901,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * — a ticked model with nothing booked — it is named on screen and on the printed sheet rather
    * than left to be noticed. See scheduleOverrides below.
    */
-  const visibleProducts = useMemo(() => {
+  /** The models past the picker and the schedule filter. Flagged only narrows these once more,
+   * below the columns (it needs the jobs on screen), into `visibleProducts`. */
+  const filteredProducts = useMemo(() => {
     if (activeModelIds.size > 0) return modelCandidates.filter((p) => activeModelIds.has(p.id))
     if (!futureOnly) return modelCandidates
     return modelCandidates.filter((p) => hasFutureBuild(p.id))
@@ -912,9 +913,31 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * filters are actually in play, which is the only time the override is worth a word. */
   const scheduleOverrides = useMemo(
     () => (futureOnly && activeModelIds.size > 0
-      ? visibleProducts.filter((p) => !hasFutureBuild(p.id))
+      ? filteredProducts.filter((p) => !hasFutureBuild(p.id))
       : []),
-    [futureOnly, activeModelIds, visibleProducts, hasFutureBuild],
+    [futureOnly, activeModelIds, filteredProducts, hasFutureBuild],
+  )
+
+  /**
+   * ── Flags (migration 013, lib/matrixFlags) ────────────────────────────────────────────
+   * The OPEN job-level flags on the models past the picker and schedule filters (not past Flagged
+   * only, which is built from them), read on their own: setting or clearing
+   * one re-reads only these, never the whole line. 'missing' until 013 has been run, and then the
+   * grid simply shows none and the drawer says why.
+   */
+  const [flagsState, setFlagsState] = useState<FlagsState | null>(null)
+  const [flagsTick, setFlagsTick] = useState(0)
+  const refreshFlags = useCallback(() => setFlagsTick((t) => t + 1), [])
+  const flagProductKey = useMemo(() => filteredProducts.map((p) => p.id).sort().join(','), [filteredProducts])
+  useEffect(() => {
+    if (!flagProductKey) { setFlagsState(null); return }
+    let cancelled = false
+    fetchOpenFlags(supabase, flagProductKey.split(',')).then((s) => { if (!cancelled) setFlagsState(s) })
+    return () => { cancelled = true }
+  }, [supabase, flagProductKey, flagsTick])
+  const openFlags = useMemo(
+    () => (flagsState?.status === 'ok' ? flagsState.flags : new Map<string, MatrixFlag>()),
+    [flagsState],
   )
 
   /** How many of the current candidates are booked — the toggle's own denominator, so the
@@ -1220,12 +1243,12 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     for (const j of sourceJobs) {
       const jobLineId = j.production_line_id
       if (!jobLineId || ids.has(jobLineId) || !lineSplit.isPreAssembly(jobLineId)) continue
-      if (visibleProducts.some((p) => cells.get(`${j.id}:${p.id}`)?.applies)) ids.add(jobLineId)
+      if (filteredProducts.some((p) => cells.get(`${j.id}:${p.id}`)?.applies)) ids.add(jobLineId)
     }
     return [...ids]
       .map((id) => ({ id, name: lineSplit.name(id) }))
       .sort((a, b) => a.name.localeCompare(b.name))
-  }, [labourSource, lineSplit, sourceJobs, visibleProducts, cells])
+  }, [labourSource, lineSplit, sourceJobs, filteredProducts, cells])
 
   /** The chosen area, if it is still on offer — a chip that has gone (different rows, Show
    * changed) reads as "All areas" rather than filtering by an id nothing matches. */
@@ -1405,13 +1428,43 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       return a.col.label.localeCompare(b.col.label)
     }).map((b) => b.col)
   }, [hierarchy, source.teams, source.operations, labourSource, lineSplit])
-  const columns = useMemo(() => buildColumns(grain, visibleJobs), [buildColumns, grain, visibleJobs])
+  const allColumns = useMemo(() => buildColumns(grain, visibleJobs), [buildColumns, grain, visibleJobs])
+
+  /**
+   * ── Flagged only ──────────────────────────────────────────────────────────────────────
+   * The open flags in force: on a model past the picker and schedule filters AND a job past Show,
+   * Team, the area chip and (at Operation grain) the scope. The summary's count, the Flagged only
+   * toggle and Print flags all read this one list, so they can't disagree.
+   * Flagged only then keeps the models with a flag among them, and the columns holding a flagged
+   * job (at Section / Team grain the whole column, every job in it; at Operation grain every
+   * operation of a flagged job: flags are job level). Not persisted: a grid that opens cut down to
+   * a handful of cells the next morning would read as data gone missing.
+   */
+  const [flaggedOnlyRequested, setFlaggedOnly] = useState(false)
+  const flagsInForce = useMemo(() => {
+    const jobIds = new Set(visibleJobs.map((j) => j.id))
+    const productIds = new Set(filteredProducts.map((p) => p.id))
+    return [...openFlags.values()].filter((f) => jobIds.has(f.job_id) && productIds.has(f.product_id))
+  }, [openFlags, visibleJobs, filteredProducts])
+  /** Only while the flags have actually been read: before 013, or on a failed read, it is off. */
+  const flaggedOnly = flaggedOnlyRequested && flagsState?.status === 'ok'
+  const visibleProducts = useMemo(() => {
+    if (!flaggedOnly) return filteredProducts
+    const flagged = new Set(flagsInForce.map((f) => f.product_id))
+    return filteredProducts.filter((p) => flagged.has(p.id))
+  }, [flaggedOnly, filteredProducts, flagsInForce])
+  const columns = useMemo(() => {
+    if (!flaggedOnly) return allColumns
+    const flaggedJobs = new Set(flagsInForce.map((f) => f.job_id))
+    return allColumns.filter((col) => col.jobIds.some((id) => flaggedJobs.has(id)))
+  }, [flaggedOnly, allColumns, flagsInForce])
   /** What the exceptions are grouped by: the grid's own columns, except at Operation grain,
    * where they are Job grain's over the unscoped jobs — exceptions are job level everywhere. */
   const exceptionGrain: Grain = grain === 'operation' ? 'job' : grain
   const exceptionColumns = useMemo(
-    () => (grain === 'operation' ? buildColumns('job', unscopedJobs) : columns),
-    [grain, buildColumns, unscopedJobs, columns],
+    // allColumns, not columns: Flagged only narrows the grid, not the exceptions.
+    () => (grain === 'operation' ? buildColumns('job', unscopedJobs) : allColumns),
+    [grain, buildColumns, unscopedJobs, allColumns],
   )
 
   /**
@@ -1578,26 +1631,6 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    */
   const [cellTarget, setCellTarget] = useState<{ columnKey: string; productId: string } | null>(null)
 
-  /**
-   * ── Flags (migration 013, lib/matrixFlags) ────────────────────────────────────────────
-   * The OPEN job-level flags on the models in the grid, read on their own: setting or clearing
-   * one re-reads only these, never the whole line. 'missing' until 013 has been run, and then the
-   * grid simply shows none and the drawer says why.
-   */
-  const [flagsState, setFlagsState] = useState<FlagsState | null>(null)
-  const [flagsTick, setFlagsTick] = useState(0)
-  const refreshFlags = useCallback(() => setFlagsTick((t) => t + 1), [])
-  const flagProductKey = useMemo(() => visibleProducts.map((p) => p.id).sort().join(','), [visibleProducts])
-  useEffect(() => {
-    if (!flagProductKey) { setFlagsState(null); return }
-    let cancelled = false
-    fetchOpenFlags(supabase, flagProductKey.split(',')).then((s) => { if (!cancelled) setFlagsState(s) })
-    return () => { cancelled = true }
-  }, [supabase, flagProductKey, flagsTick])
-  const openFlags = useMemo(
-    () => (flagsState?.status === 'ok' ? flagsState.flags : new Map<string, MatrixFlag>()),
-    [flagsState],
-  )
 
   /**
    * When (job, model) was last re-timed, if that was AFTER its flag was set: the newest of the
@@ -1788,13 +1821,22 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * number that never consulted the grain. (Summing the columns would give the same answer,
    * because the columns partition visibleJobs; it would just be an answer that could break.)
    */
+  /** The jobs in the columns shown: visibleJobs, unless Flagged only cut the columns down, and
+   * then the jobs in the columns kept (a whole section or team at those grains). The Total column,
+   * the grid total and coverage all add up over these, so they describe the grid on screen. */
+  const gridJobs = useMemo(() => {
+    if (!flaggedOnly) return visibleJobs
+    const ids = new Set(columns.flatMap((c) => c.jobIds))
+    return visibleJobs.filter((j) => ids.has(j.id))
+  }, [flaggedOnly, visibleJobs, columns])
+
   const rowTotals = useMemo(() => {
     const out = new Map<string, RowTotal>()
     for (const p of visibleProducts) {
       let minutes = 0
       let incomplete = false
       let applies = false
-      for (const j of visibleJobs) {
+      for (const j of gridJobs) {
         const cell = cells.get(`${j.id}:${p.id}`)
         if (!cell || !cell.applies) continue
         applies = true
@@ -1804,7 +1846,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       out.set(p.id, { minutes, incomplete, applies })
     }
     return out
-  }, [visibleProducts, visibleJobs, cells])
+  }, [visibleProducts, gridJobs, cells])
 
   /**
    * Coverage over what is on screen — (job, model) pairs required, and how many are timed.
@@ -1812,7 +1854,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * recounted, so this cannot disagree with the cells underneath it.
    */
   const coverage = useMemo(() => {
-    const jobIds = new Set(visibleJobs.map((j) => j.id))
+    const jobIds = new Set(gridJobs.map((j) => j.id))
     const productIds = new Set(visibleProducts.map((p) => p.id))
     let required = 0
     let covered = 0
@@ -1827,7 +1869,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       if (source.carriedOnlyKeys.has(key)) carried += 1
     }
     return { required, covered, estimated, carried }
-  }, [source.combos, source.estimateOnlyKeys, source.carriedOnlyKeys, visibleJobs, visibleProducts])
+  }, [source.combos, source.estimateOnlyKeys, source.carriedOnlyKeys, gridJobs, visibleProducts])
 
   const gridTotal = useMemo(
     () => visibleProducts.reduce((sum, p) => sum + (rowTotals.get(p.id)?.minutes ?? 0), 0),
@@ -1847,7 +1889,8 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     const teamName = (id: string | null | undefined) => (id ? source.teams.find((t) => t.id === id)?.name ?? 'Unknown team' : 'No team')
     const models: ExceptionModel[] = []
     let total = 0
-    for (const p of visibleProducts) {
+    // filteredProducts, not visibleProducts: Flagged only narrows the grid, not this list.
+    for (const p of filteredProducts) {
       const groups: ExceptionGroup[] = []
       let count = 0
       for (const col of exceptionColumns) {
@@ -1916,8 +1959,38 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       }
     }
     return { models, total, jobGroups, jobCount, preAssembly }
-  }, [visibleProducts, exceptionColumns, cells, exceptionGrain, source.jobs, source.teams, source.futureByProductId, hierarchy, lineSplit])
+  }, [filteredProducts, exceptionColumns, cells, exceptionGrain, source.jobs, source.teams, source.futureByProductId, hierarchy, lineSplit])
 
+  /**
+   * Print flags: the flags in force (see flagsInForce), one row each, in production order of
+   * the job and then grid order of the model. Ignores Flagged only, which narrows the grid to
+   * exactly these flags anyway. The figure is the cell's, at job level: flags sit on a job.
+   */
+  const flagSheet = useMemo(() => {
+    const jobOrder = new Map(buildColumns('job', visibleJobs).map((c, i) => [c.key, i]))
+    const productOrder = new Map(filteredProducts.map((p, i) => [p.id, i]))
+    const jobById = new Map(source.jobs.map((j) => [j.id, j]))
+    const productById = new Map(filteredProducts.map((p) => [p.id, p]))
+    const teamName = (id: string | null | undefined) => (id ? source.teams.find((t) => t.id === id)?.name ?? 'Unknown team' : 'No team')
+    const rows = flagsInForce.flatMap((flag) => {
+      const job = jobById.get(flag.job_id)
+      const product = productById.get(flag.product_id)
+      if (!job || !product) return []
+      const section = hierarchy.sectionOf.get(job.id) ?? null
+      return [{
+        flag, job, product,
+        section: section?.name ?? 'No section', team: teamName(section?.team_id),
+        cell: cells.get(`${job.id}:${product.id}`),
+        retimed: retimedSince(job.id, product.id),
+      }]
+    }).sort((a, b) => ((jobOrder.get(a.job.id) ?? 1e9) - (jobOrder.get(b.job.id) ?? 1e9))
+      || ((productOrder.get(a.product.id) ?? 1e9) - (productOrder.get(b.product.id) ?? 1e9)))
+    return {
+      rows,
+      jobCount: new Set(rows.map((r) => r.job.id)).size,
+      modelCount: new Set(rows.map((r) => r.product.id)).size,
+    }
+  }, [buildColumns, visibleJobs, filteredProducts, flagsInForce, source.jobs, source.teams, hierarchy, cells, retimedSince])
 
   /** The same rows, under type and series headings — display only; see groupProducts. */
   const productGroups = useMemo(() => groupProducts(visibleProducts), [visibleProducts])
@@ -1975,16 +2048,19 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     // Counted from what is ON THE GRID, not from the picker's selection — two filters can narrow
     // the rows now, and a header that only knew about one of them would have called a
     // schedule-filtered grid "All 29 models" while showing 21.
-    const subset = visibleProducts.length < modelCandidates.length
+    // The models past the picker and schedule filter. Flagged only, which narrows them again for
+    // the grid, is its own phrase (`flagged`) so the exceptions and flags sheets can say this
+    // one without it.
+    const subset = filteredProducts.length < modelCandidates.length
     const models = subset
-      ? `${visibleProducts.length} of ${modelCandidates.length} models`
+      ? `${filteredProducts.length} of ${modelCandidates.length} models`
       : `All ${modelCandidates.length} models`
     // Named outright while the list is short enough to read; past that the grid's own left-hand
     // column is the enumeration, and a header running to fifty names would push the first band
     // off its sheet.
     const modelNames = !subset ? null
-      : visibleProducts.length <= 10
-        ? visibleProducts.map((p) => p.model).join(', ')
+      : filteredProducts.length <= 10
+        ? filteredProducts.map((p) => p.model).join(', ')
         : 'each named down the left of the grid'
     // The schedule filter, always stated. "76 of 101" is exactly the kind of cut that looks like
     // the whole dataset once it is on paper.
@@ -2010,8 +2086,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           ? ` across ${preAssemblyAreas.length === 1 ? '1 pre-assembly area' : `all ${preAssemblyAreas.length} pre-assembly areas`} (${preAssemblyAreas.map((a) => a.name).join(', ')})`
           : ''
 
+    const flagged = !flaggedOnly ? null
+      : `Flagged only — ${plural(visibleProducts.length, 'model')} and ${plural(columns.length, grainMeta.noun)} with a flag, of ${filteredProducts.length} models and ${plural(allColumns.length, grainMeta.noun)}`
+
     return {
-      show, team, buildLine, rowScope, columnScope, series: activeSeries || 'All series', year: activeYear || 'All model years', models, modelNames, subset, schedule,
+      flagged, show, team, buildLine, rowScope, columnScope, series: activeSeries || 'All series', year: activeYear || 'All model years', models, modelNames, subset, schedule,
       // At Operation grain the scope is part of what the columns ARE, so it is in the same words.
       grain: grain === 'operation' && opScope
         ? `Operation level — ${opScope.kind === 'job' ? `job ${opScope.label} (section ${opScope.sectionLabel})` : `section ${opScope.label}`}`
@@ -2022,7 +2101,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
       exceptionsGrain: grain === 'operation' ? 'Job level' : `${grainMeta.label} level`,
       exceptionsGrainNoun: grain === 'operation' ? 'Job' : grainMeta.noun.charAt(0).toUpperCase() + grainMeta.noun.slice(1),
     }
-  }, [opScope, labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, activeYear, modelCandidates, visibleProducts, futureOnly, grain])
+  }, [opScope, labourSource, activeAreaLineId, preAssemblyAreas, lineSplit, activeTeamIds, teamOptions, isPreAssemblyLine, buildLineOptions, activeBuildLineId, activeSeries, activeYear, modelCandidates, filteredProducts, visibleProducts, flaggedOnly, columns, allColumns, futureOnly, grain])
 
   /**
    * What the Show setting means for THIS sheet, in a sentence printed in a box under the title.
@@ -2059,9 +2138,14 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
    * printing an empty sheet. Cleared as soon as the filters change the count. */
   const [noExceptionsNote, setNoExceptionsNote] = useState(false)
   useEffect(() => { setNoExceptionsNote(false) }, [exceptions])
+  /** The same for Print flags with nothing flagged under the filters. */
+  const [noFlagsNote, setNoFlagsNote] = useState(false)
+  useEffect(() => { setNoFlagsNote(false) }, [flagSheet])
   function handlePrint(mode: PrintMode) {
-    if (mode === 'exceptions' && exceptions.total === 0) { setNoExceptionsNote(true); return }
+    if (mode === 'exceptions' && exceptions.total === 0) { setNoExceptionsNote(true); setNoFlagsNote(false); return }
+    if (mode === 'flags' && flagSheet.rows.length === 0) { setNoFlagsNote(true); setNoExceptionsNote(false); return }
     setNoExceptionsNote(false)
+    setNoFlagsNote(false)
     if (mode === 'matrix') pinMatrixPage()
     else pinExceptionsPage()
     setPrintMode(mode)
@@ -2322,6 +2406,31 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             )}
           </label>
 
+          {/* Flagged only: the grid cut to the flagged models and the columns holding a flagged
+              job. The count is the flags under the other filters, so it says what is left. */}
+          <label
+            className="lm-future lm-flagged-only"
+            title={flagsState?.status !== 'ok'
+              ? (flagsState?.status === 'missing' ? 'Flags are not available yet.' : 'The flags could not be read.')
+              : flagsInForce.length === 0 && !flaggedOnly
+                ? 'Nothing is flagged under these filters.'
+                : flaggedOnly
+                  ? 'Showing only the models and columns with a flag. Untick to see the whole grid.'
+                  : `Show only the ${plural(flagsInForce.length, 'flagged cell')}: their models, and the columns holding them`}
+          >
+            <input
+              type="checkbox"
+              checked={flaggedOnly}
+              disabled={!lineId || flagsState?.status !== 'ok' || (!flaggedOnly && flagsInForce.length === 0)}
+              onChange={(e) => setFlaggedOnly(e.target.checked)}
+            />
+            <span className="lm-flag-mark" aria-hidden />
+            <span>Flagged only</span>
+            {lineId && flagsState?.status === 'ok' && (
+              <span className="lm-future-count">{flagsInForce.length}</span>
+            )}
+          </label>
+
           {/* Same segmented shape as Show — one grid, three depths. Job is first in the data
               and last in the control, because it is the default and the eye lands on the end of
               a segmented group it has already read. */}
@@ -2409,9 +2518,27 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             <option value="job">by job</option>
             <option value="model">by model</option>
           </select>
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={!lineId || loading || !!error || flagsState?.status !== 'ok'}
+            title={!lineId ? 'Select a production line first'
+              : flagsState?.status === 'missing' ? 'Flags are not available yet.'
+                : flagsState?.status === 'error' ? 'The flags could not be read.'
+                  : flagSheet.rows.length === 0 ? 'Nothing is flagged under these filters'
+                    : `Print the ${plural(flagSheet.rows.length, 'flag')} under these filters: job, model, figure, note, who and when — A4 portrait`}
+            onClick={() => handlePrint('flags')}
+          >
+            Print flags
+          </button>
+          {noFlagsNote && (
+            <span className="lm-no-exc" role="status">
+              Nothing to print: no cell is flagged under these filters.
+            </span>
+          )}
           {noExceptionsNote && (
             <span className="lm-no-exc" role="status">
-              No exceptions to print: every job that applies to {visibleProducts.length === 1 ? 'this model' : `these ${visibleProducts.length} models`} has a figure.
+              No exceptions to print: every job that applies to {filteredProducts.length === 1 ? 'this model' : `these ${filteredProducts.length} models`} has a figure.
             </span>
           )}
 
@@ -2525,7 +2652,13 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         ) : loading ? (
           <p style={EMPTY}>Reading the line’s models, jobs and recorded times…</p>
         ) : visibleProducts.length === 0 ? (
-          futureOnly && modelCandidates.length > 0 ? (
+          flaggedOnly && filteredProducts.length > 0 ? (
+            <p style={EMPTY}>
+              Nothing is flagged on these models{filterIn} under these filters.
+              <br />
+              Untick <strong>Flagged only</strong> to see the grid.
+            </p>
+          ) : futureOnly && modelCandidates.length > 0 ? (
             // Not "no models" — there are models, none of them booked. Saying which filter
             // emptied the grid is the difference between a dead end and one click.
             <p style={EMPTY}>
@@ -2555,6 +2688,18 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 {filterPhrase.show} · {filterPhrase.year} · {filterPhrase.series} · {filterPhrase.team} · {filterPhrase.models}
               </span>
               <span>{filterPhrase.schedule}</span>
+              {flagsState?.status === 'ok' && (
+                <span className="lm-summary-flags">
+                  <span className="lm-flag-mark" aria-hidden />{' '}
+                  {flagsInForce.length === 0 ? 'no flagged cells' : (
+                    <>
+                      <strong>{flagsInForce.length}</strong> flagged {flagsInForce.length === 1 ? 'cell' : 'cells'}
+                      {' '}({plural(flagSheet.jobCount, 'job')}, {plural(flagSheet.modelCount, 'model')})
+                    </>
+                  )}
+                  {flaggedOnly && <> · <strong>showing flagged only</strong></>}
+                </span>
+              )}
               <span>
                 coverage <strong>{coverage.covered} / {coverage.required}</strong> job×model cells timed
                 {coverage.estimated > 0 && (
@@ -2813,6 +2958,11 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             <p className={futureOnly ? 'lm-print-meta lm-print-subset' : 'lm-print-meta'}>
               Schedule: <strong>{filterPhrase.schedule}</strong>
             </p>
+            {filterPhrase.flagged && (
+              <p className="lm-print-meta lm-print-subset">
+                Showing: <strong>{filterPhrase.flagged}</strong>
+              </p>
+            )}
             {scheduleOverrides.length > 0 && (
               <p className="lm-print-meta">
                 Included despite having no build booked, because {scheduleOverrides.length === 1 ? 'it was' : 'they were'} picked
@@ -2988,6 +3138,87 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
         </div>
       )}
 
+      {/* ── The flags sheet ─────────────────────────────────────────────────────────────
+          A4 portrait, like the exceptions sheet: a list to work down. One row per flag under the
+          filters in force, which the header states. Nothing is printed when nothing is flagged:
+          handlePrint says so in the bar instead. */}
+      {printMode === 'flags' && flagSheet.rows.length > 0 && (
+        <div className="rp-print-only rp-doc lm-exc-sheet lm-flags-sheet">
+          <div className="rp-head">
+            <h1 className="rp-title">Labour Matrix flags · {lineName} · {filterPhrase.show}</h1>
+            <p className="rp-meta">
+              <strong>{plural(flagSheet.rows.length, 'flag')}</strong> still open: <strong>{plural(flagSheet.jobCount, 'job')}</strong> across{' '}
+              <strong>{plural(flagSheet.modelCount, 'model')}</strong>. A flag is on a job for one model.
+            </p>
+            <p className="rp-meta">
+              {grain === 'operation' && <>Jobs: <strong>{filterPhrase.grain}</strong>{' · '}</>}
+              {filterPhrase.buildLine && <>{'Build line: '}<strong>{filterPhrase.buildLine}</strong>{' · '}</>}
+              <strong>{filterPhrase.year}</strong> · <strong>{filterPhrase.series}</strong> · <strong>{filterPhrase.team}</strong>
+              {' · Show: '}<strong>{filterPhrase.show}</strong>
+            </p>
+            <p className="rp-meta">
+              Models: <strong>{filterPhrase.models}</strong>
+              {filterPhrase.modelNames && filterPhrase.subset && filteredProducts.length <= 10 ? ` — ${filterPhrase.modelNames}` : ''}
+              {' · Schedule: '}<strong>{filterPhrase.schedule}</strong>
+            </p>
+            <p className="rp-meta">
+              Only the flags on these models and jobs are listed; a flag outside the filters is not. Figure is the job’s
+              current figure for the model, in minutes: * means not every operation is timed, 0.0 that none is.
+              {printedAt ? ` Printed ${printedAt}.` : ''}
+            </p>
+          </div>
+          <table className="rp-table lm-exc-table lm-flags-table">
+            <colgroup>
+              <col className="lm-flags-col-job" />
+              <col className="lm-flags-col-model" />
+              <col className="lm-flags-col-fig" />
+              <col className="lm-flags-col-note" />
+              <col className="lm-flags-col-who" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Job</th>
+                <th>Model</th>
+                <th className="rp-num">Figure</th>
+                <th>Note</th>
+                <th>Flagged by, when</th>
+              </tr>
+            </thead>
+            <tbody>
+              {flagSheet.rows.map((r) => {
+                const c = r.cell
+                const applies = !!c && c.applies
+                const src = applies ? figureSource(c.timedOps, c.estimatedOps, c.carriedOps) : null
+                return (
+                  <tr key={r.flag.id}>
+                    <td>
+                      {r.job.name}
+                      <div className="lm-flags-sub">{r.section} · {r.team}</div>
+                    </td>
+                    <td><span className="lm-exc-name">{r.product.model}</span></td>
+                    <td className="rp-num">
+                      {!applies ? '—' : c.timedOps === 0 ? '0.0' : `${fmtMinutes(c.minutes)}${c.timedOps < c.totalOps ? '*' : ''}`}
+                      <div className="lm-flags-sub">
+                        {!applies ? 'doesn’t apply' : c.timedOps === 0 ? 'nothing timed'
+                          : src === 'estimated' ? 'estimated' : src === 'carried' ? 'carried over' : 'measured'}
+                      </div>
+                    </td>
+                    <td>
+                      {r.flag.note}
+                      {r.retimed && <div className="lm-flags-sub">New time recorded since ({fmtFlagWhen(r.retimed)})</div>}
+                    </td>
+                    <td>
+                      {r.flag.flagged_by_name ?? 'Someone no longer in the app'}
+                      <div className="lm-flags-sub">{fmtFlagWhen(r.flag.flagged_at)}</div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* ── The exceptions sheet ────────────────────────────────────────────────────────
           A4 portrait (EXCEPTIONS_PAGE_CSS). A list to work down on the floor, so it is an
           .rp-doc like /model-total's sheets: black on white, structure from report-print.css.
@@ -3006,7 +3237,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                 ? <>: <strong>{plural(exceptions.jobCount, 'job')}</strong> with nothing timed on one or more of </>
                 : <> (a job that applies with nothing timed) across </>}
               <strong>{plural(exceptions.models.length, 'model')}</strong>
-              {exceptions.models.length < visibleProducts.length ? ` (of ${visibleProducts.length} shown)` : ''}. Nothing timed
+              {exceptions.models.length < filteredProducts.length ? ` (of ${filteredProducts.length} shown)` : ''}. Nothing timed
               means no time of the model’s own and none carried over from the previous model year.
             </p>
             <p className="rp-meta">
@@ -3017,7 +3248,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
             </p>
             <p className="rp-meta">
               Models: <strong>{filterPhrase.models}</strong>
-              {filterPhrase.modelNames && filterPhrase.subset && visibleProducts.length <= 10 ? ` — ${filterPhrase.modelNames}` : ''}
+              {filterPhrase.modelNames && filterPhrase.subset && filteredProducts.length <= 10 ? ` — ${filterPhrase.modelNames}` : ''}
               {' · Schedule: '}<strong>{filterPhrase.schedule}</strong>
             </p>
             {scheduleOverrides.length > 0 && (

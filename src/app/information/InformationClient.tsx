@@ -277,6 +277,14 @@ export default function InformationClient() {
             0.0 offers <em>Estimate it</em> there. On the printed matrix a flag is the same mark plus “!”.
           </p>
           <p>
+            <em>Flagged only</em>, beside <em>Future builds only</em>, cuts the grid down to the models with a flag
+            and the columns holding one; the number beside it is how many cells are flagged under the other
+            filters. It isn’t remembered: the matrix opens showing everything. The flag count is also in the
+            summary behind the (i). <em>Print flags</em> prints an A4 list of the flags under the filters in force:
+            job, model, the cell’s current figure, the note, and who flagged it and when. The sheet’s header states
+            the filters. If nothing is flagged it says so instead of printing.
+          </p>
+          <p>
             This is the view for <em>“where are the gaps across the range?”</em> — a column of untimed cells
             tells you where to send someone with a stopwatch.
           </p>
