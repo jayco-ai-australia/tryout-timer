@@ -278,8 +278,9 @@ export default function InformationClient() {
           </p>
           <p>
             <em>Flagged only</em>, beside <em>Future builds only</em>, cuts the grid down to the models with a flag
-            and the columns holding one; the number beside it is how many cells are flagged under the other
-            filters. It isn’t remembered: the matrix opens showing everything. The flag count is also in the
+            and the columns holding one; the number beside it is how many flags there are under the other
+            filters. It isn’t remembered, and changing line turns it off. While it’s on, the Total column reads
+            <em>Total shown</em>: the columns on screen, not the whole line. The flag count is also in the
             summary behind the (i). <em>Print flags</em> prints an A4 list of the flags under the filters in force:
             job, model, the cell’s current figure, the note, and who flagged it and when. The sheet’s header states
             the filters. If nothing is flagged it says so instead of printing.
