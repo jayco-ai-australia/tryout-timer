@@ -1721,17 +1721,15 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
   )
 
   /**
-   * An untimed cell is where a gap gets noticed, so its click goes to /estimate with the cell's
+   * An untimed cell is where a gap gets noticed. It opens the cell drawer like every other cell
+   * (where its flag, if any, is read), and the drawer's "Estimate it" goes to /estimate with the
    * job and model already chosen — the page resolves the section (and line) from the job, so the
-   * URL can't name a section the job isn't in. At section and team grain the cell is several
-   * jobs, every one untimed for this model; the first that applies, in column order, is opened.
+   * URL can't name a section the job isn't in.
    */
   const router = useRouter()
-  const openEstimate = useCallback((col: MatrixColumn, productId: string) => {
-    const jobId = col.jobIds.find((id) => cells.get(`${id}:${productId}`)?.applies)
-    if (!jobId) return
+  const openEstimate = useCallback((jobId: string, productId: string) => {
     router.push(`/estimate?job=${encodeURIComponent(jobId)}&model=${encodeURIComponent(productId)}`)
-  }, [cells, router])
+  }, [router])
 
   const grainNoun = GRAINS.find((g) => g.key === grain)?.noun ?? 'column'
 
@@ -1771,9 +1769,8 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
     setCellTarget(null)
   }
 
-  /** Time entry for one operation × model, from a red 0.0 at Operation grain: the app's Add time
-   * flow, pre-filled with the job and the model and with the operation already ticked. */
-  const writer = canWrite(role)
+  /** Time entry for one operation × model, from the drawer of a red 0.0 at Operation grain: the
+   * app's Add time flow, pre-filled with the job and the model and with the operation ticked. */
   const [opTimeEntry, setOpTimeEntry] = useState<{ operationId: string; jobId: string; productId: string } | null>(null)
   const opTimeJob = opTimeEntry ? source.jobs.find((j) => j.id === opTimeEntry.jobId) ?? null : null
 
@@ -2694,12 +2691,9 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
                                     // EVERY cell opens, including a blank one: "this doesn't apply" is a
                                     // state the drawer exists to change, so the cells with nothing in them
                                     // are the ones most worth clicking.
+                                    // A red 0.0 too: the drawer offers Estimate it (and, at Operation
+                                    // grain, time entry for that operation).
                                     onOpen={() => setCellTarget({ columnKey: col.key, productId: p.id })}
-                                    onEstimate={grain === 'operation'
-                                      // One operation: straight to time entry for it. A viewer
-                                      // can't record, so for them the cell opens the drawer.
-                                      ? (writer ? () => setOpTimeEntry({ operationId: col.key, jobId: col.jobIds[0], productId: p.id }) : undefined)
-                                      : () => openEstimate(col, p.id)}
                                   />
                                 ))}
                                 {total.applies ? (
@@ -2752,6 +2746,17 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
           flagFor={(jobId) => openFlags.get(flagCellKey(jobId, targetProduct.id)) ?? null}
           retimedFor={(jobId) => retimedSince(jobId, targetProduct.id)}
           onFlagsChanged={refreshFlags}
+          onEstimate={(jobId) => openEstimate(jobId, targetProduct.id)}
+          opTimeEntry={grain === 'operation' && targetColumn.jobIds[0]
+            ? {
+              operationName: targetColumn.label,
+              open: () => {
+                const t = { operationId: targetColumn.key, jobId: targetColumn.jobIds[0], productId: targetProduct.id }
+                setCellTarget(null)
+                setOpTimeEntry(t)
+              },
+            }
+            : null}
           onChanged={refreshMatrix}
           onClose={() => setCellTarget(null)}
         />
@@ -3185,7 +3190,7 @@ export default function LabourMatrixClient({ lines, userId, role }: Props) {
 /** A flag marker on a cell: how many flags (1 on a job cell) and what the hover says. */
 interface CellFlag { count: number; text: string }
 
-function Cell({ cell, flag = null, columnLabel, jobCount, grain, model, onOpen, onEstimate, forPrint = false }: {
+function Cell({ cell, flag = null, columnLabel, jobCount, grain, model, onOpen, forPrint = false }: {
   cell: MatrixCell | undefined
   /** An open flag on this cell (or under it, at Section and Team grain): migration 013. Drawn as
    * a magenta corner triangle, and on paper as that plus "!". It sits on top of every other state,
@@ -3200,9 +3205,6 @@ function Cell({ cell, flag = null, columnLabel, jobCount, grain, model, onOpen, 
   /** Open the cell drawer. Absent on the printed sheet, which is paper — the `forPrint` copy
    * renders the same figures with no interaction at all. */
   onOpen?: () => void
-  /** Where an UNTIMED cell's click goes instead: /estimate, with this cell's job and model
-   * selected. That is where the gap gets filled; every other cell still opens the drawer. */
-  onEstimate?: () => void
   forPrint?: boolean
 }) {
   const base = forPrint ? 'lm-print-td' : 'lm-td'
@@ -3211,10 +3213,9 @@ function Cell({ cell, flag = null, columnLabel, jobCount, grain, model, onOpen, 
   // inside the <td>: a button would need its own box model in a 13mm-wide cell and would fight the
   // sticky column's overflow, and the whole cell is the target anyway.
   const untimed = !!cell && cell.applies && cell.timedOps === 0
-  // A FLAGGED cell always opens the drawer, red 0.0 or not: that is where the flag is read and
-  // cleared. Only an unflagged red 0.0 goes straight to Estimate (or time entry).
-  const toEstimate = untimed && !!onEstimate && !flag
-  const open = forPrint ? undefined : (toEstimate ? onEstimate : onOpen)
+  // Every cell opens the drawer, a red 0.0 included: its flag is read there, and the drawer's
+  // "Estimate it" (or, at Operation grain, time entry) is how the gap gets filled.
+  const open = forPrint ? undefined : onOpen
   const interactive = open
     ? {
       onClick: open,
@@ -3268,7 +3269,7 @@ function Cell({ cell, flag = null, columnLabel, jobCount, grain, model, onOpen, 
       : state === 'partial' ? `${scope} · ${model} — ${cell.timedOps} of ${cell.totalOps} operations timed; the figure is incomplete`
         : `${scope} · ${model} — ${plural(cell.totalOps, 'operation')}, all timed`)
       + sourceNote
-      + (toEstimate ? (grain === 'operation' ? ' · click to enter a time for it' : ' · click to estimate it from measured models') : ' · click to open')
+      + (untimed && !forPrint ? (grain === 'operation' ? ' · click to open, then enter a time or Estimate it' : ' · click to open, then Estimate it') : ' · click to open')
       + flagNote
 
   return (

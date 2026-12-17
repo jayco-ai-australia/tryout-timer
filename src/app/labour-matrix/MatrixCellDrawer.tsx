@@ -68,7 +68,7 @@ export interface DrawerJob {
 export default function MatrixCellDrawer({
   supabase, userId, role, product, grainLabel, columnLabel, jobs, isJobGrain, flagWholeJobOf = null,
   cellFor, linkedOperationIds, minutesFor, carriedFor, jobLinkCountsFor, lineId, teamIdOf,
-  flagsState, flagFor, retimedFor, onFlagsChanged,
+  flagsState, flagFor, retimedFor, onFlagsChanged, onEstimate, opTimeEntry = null,
   onChanged, onClose,
 }: {
   supabase: SupabaseClient
@@ -113,6 +113,12 @@ export default function MatrixCellDrawer({
   retimedFor: (jobId: string) => string | null
   /** A flag was set or cleared: the matrix re-reads the flags only. */
   onFlagsChanged: () => void
+  /** Go to /estimate for (job, this model). Offered as "Estimate it" when the job applies here and
+   * nothing is timed yet: a red 0.0 opens this drawer rather than leaving the matrix. */
+  onEstimate?: (jobId: string) => void
+  /** At Operation grain, opened from one operation's cell: time entry for that operation, as a red
+   * 0.0 there used to do on its own. */
+  opTimeEntry?: { operationName: string; open: () => void } | null
   /** Something was written. The matrix re-reads, so the cell, the row total, the header counts and
    * the coverage figure all move together — and this drawer stays open on top of the new numbers. */
   onChanged: () => void
@@ -440,6 +446,29 @@ export default function MatrixCellDrawer({
                   </button>
                 ))}
               </div>
+
+              {/* A red 0.0: applies, nothing timed. The way to fill it, now that the cell opens here. */}
+              {writer && jobApplies && cellFor(focusedJob.id)?.timedOps === 0 && (onEstimate || opTimeEntry) && (
+                <div className="lm-cell-applies lm-cell-untimed">
+                  <span>Nothing timed yet for {product.model}.</span>
+                  <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {opTimeEntry && (
+                      <button type="button" className="btn-ghost" style={{ fontSize: 12 }} disabled={busy}
+                        title={`Record a time for ${opTimeEntry.operationName} on ${product.model}`}
+                        onClick={opTimeEntry.open}>
+                        Enter a time for {opTimeEntry.operationName}
+                      </button>
+                    )}
+                    {onEstimate && (
+                      <button type="button" className="btn-primary" style={{ fontSize: 12, padding: '6px 12px' }} disabled={busy}
+                        title={`Open Estimate with ${focusedJob.name} and ${product.model} already chosen`}
+                        onClick={() => onEstimate(focusedJob.id)}>
+                        Estimate it
+                      </button>
+                    )}
+                  </span>
+                </div>
+              )}
 
               {/* ── Operations: applies, and the current figure ─────────────────────── */}
               <div>

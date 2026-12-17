@@ -264,7 +264,7 @@ export default function InformationClient() {
             Click a job’s heading to see its <strong>operations</strong> as the columns, one figure per operation
             per model; at Section grain, click a section’s heading to see all of its operations. Operation is
             greyed out until a job or section has been picked. <em>Back to all
-            jobs</em> returns to the grid. A red 0.0 there opens Add Time with that operation already ticked.
+            jobs</em> returns to the grid. A red 0.0 there opens the cell, which offers <em>Enter a time</em> for that operation as well as <em>Estimate it</em>.
           </p>
           <p>
             <strong>Flags.</strong> To mark a cell to come back to, open it and choose <em>Flag this cell</em>, with a
@@ -273,8 +273,8 @@ export default function InformationClient() {
             set it, or a manager or admin, clears it from the same place once it’s dealt with. If a new time has been
             recorded in the cell since, the flag says so (a correction to an existing time doesn’t count), but
             it stays until someone clears it. At Operation grain a flag covers the whole job, and every
-            operation of a flagged job carries its mark. A flagged cell always opens the
-            cell, even a red 0.0. On the printed matrix a flag is the same mark plus “!”.
+            operation of a flagged job carries its mark. Every cell opens when clicked; a red
+            0.0 offers <em>Estimate it</em> there. On the printed matrix a flag is the same mark plus “!”.
           </p>
           <p>
             This is the view for <em>“where are the gaps across the range?”</em> — a column of untimed cells

@@ -4081,6 +4081,8 @@ body {
   font-size: 13px; line-height: 1.5;
 }
 
+.lm-cell-untimed { border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
+
 .lm-cell-sect {
   display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
   margin-bottom: 8px;
